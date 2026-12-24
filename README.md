@@ -10,6 +10,7 @@ Google Antigravity 等の AI コーディングエージェント向けに、個
 | `domains/DOMAIN_CHROME_EXT.md` | Chrome拡張固有（Manifest V3、TypeScriptのみ・Reactなし、セレクタ定数化、Shadow DOM） | Chrome拡張時のみ |
 | `domains/DOMAIN_PYTHON.md` | Python固有（標準ライブラリ優先、型ヒント、冪等性、`--dry-run`、`logging`） | Python/CLI/バッチ時のみ |
 | `domains/DOMAIN_WEB_TS.md` | Web/PWA固有（TypeScript + React + Vite、状態管理ミニマル、API境界集約） | Webアプリ/PWA時のみ |
+| `templates/AGENTS_TEMPLATE.md` | AIエージェントが自動読み込みする薄い入口ファイル（規約・教訓の参照先を集約） | **推奨**（`AGENTS.md` にリネーム） |
 | `templates/SPEC_TEMPLATE.md` | 実装前に壁打ちして埋める仕様・設計合意シートの雛形 | **推奨**（`SPEC.md` にリネーム） |
 | `templates/LESSONS_TEMPLATE.md` | 過去の失敗・盲点を1行で記録し、実装前点検に還流する教訓シートの雛形 | **推奨**（`LESSONS.md` にリネーム） |
 
@@ -20,12 +21,18 @@ Google Antigravity 等の AI コーディングエージェント向けに、個
      ```bash
      cp /path/to/ai-rules/CORE_RULES.md ./
      cp /path/to/ai-rules/domains/DOMAIN_CHROME_EXT.md ./
+     cp /path/to/ai-rules/templates/AGENTS_TEMPLATE.md ./AGENTS.md
      cp /path/to/ai-rules/templates/SPEC_TEMPLATE.md ./SPEC.md
      cp /path/to/ai-rules/templates/LESSONS_TEMPLATE.md ./LESSONS.md
      ```
+   - `AGENTS.md` 内の `DOMAIN_*.md` は実際に配置したファイル名へ書き換えます（自動読み込み対応エージェントなら以降の貼り忘れを防げます）。
    - 複合構成（例: Chrome拡張＋Pythonブリッジ）の場合は、メイン層の `DOMAIN_*.md` を配置し、連携プロトコルは `SPEC.md` に記載します。
 
-2. **Antigravity への初回プロンプトを投げる**
+2. **`.gitignore` と初期設定を確認する**
+   - `.env`、ローカル出力データ（CSV・SQLite・ログ等）、キャッシュ、依存ディレクトリ（`node_modules/` / `.venv/` 等）を最初に `.gitignore` へ登録します。
+   - `SPEC.md` で「GitHub Issue 運用（なし / あり）」を選択しておきます。
+
+3. **Antigravity への初回プロンプトを投げる**
    ```text
    CORE_RULES.md と DOMAIN_CHROME_EXT.md を前提規約として遵守してください。
    まずは実装に入らず、SPEC.md を一緒に埋めるための壁打ちをしたいです。
