@@ -3,7 +3,7 @@
 ## 1.2.0 (2026-12-25)
 - 追加: 既存プロジェクトへの初回段階導入（`adopt`）と導入済み案件への新ルール・コンフリクト・テンプレート更新反映（`update`）を自動判定し、読み取り専用で構造化診断（JSON / Markdown）を返す `ai-mode` コマンドおよび `init --ai-mode` / `pull --ai-mode` オプションを追加（`tools/sync_rules_lib/ai_mode.py`）
 - 追加: 読み取り専用で対話インタビュー→ドラフト・手動コマンド提示まで行う Antigravity スキル `skills/ai-rules-interactive/SKILL.md` と、グローバル配置を行う `ai-rules setup --install-skill` オプションを追加
-- 変更: `README.md` に `ai-mode` と `ai-rules-interactive` スキルの利用手順を追記
+- 変更: `README.md` に `ai-mode` と `ai-rules-interactive` スキルの利用手順を追記し、`assets/ai-rules-overview.jpg` を双方向・`ai-mode` 対応へ刷新、初見向け詳細図 `assets/ai-rules-architecture-detail.jpg` を新設・埋め込み
 
 ## 1.1.0 (2026-12-25)
 - 追加: 子プロジェクトから親リポジトリの最新規約を取得する `pull` コマンド、および `[汎用]` 教訓を親の `PROMOTION_INBOX.md` へ匿名・重複排除（冪等）で送る `propose` / 一括収集 `collect` コマンドを追加

@@ -4,6 +4,12 @@ Google Antigravity 等の AI コーディングエージェント向けに、個
 
 ![ai-rules エコシステム全体図](assets/ai-rules-overview.jpg)
 
+## 全体アーキテクチャ詳細図
+
+初めてこのプロジェクトを見る方向けに、親リポジトリ（ルール母艦）・双方向 CLI（`ai-rules`）・子プロジェクトの2層分離・開発＆学習の循環フローを1枚にまとめた詳細図です。
+
+![ai-rules 全体アーキテクチャ詳細図](assets/ai-rules-architecture-detail.jpg)
+
 ## ディレクトリ構成
 
 | パス | 役割 | 新規案件への持ち込み |
@@ -22,6 +28,7 @@ Google Antigravity 等の AI コーディングエージェント向けに、個
 | `PROMOTION_INBOX.md` | 子プロジェクトから上がってきた `[汎用]` 教訓の匿名・重複排除済み昇格審査キュー | 本リポジトリ側で管理 |
 | `tests/test_sync_rules.py` | `tools/sync_rules.py` の自動回帰テスト（一時ディレクトリ使用・実環境非汚染） | 本リポジトリ側で実行 |
 | `VERSION` / `CHANGELOG.md` | `ai-rules` 本体のバージョン定義と変更履歴 | 本リポジトリ側で管理 |
+| `assets/ai-rules-overview.jpg` / `ai-rules-architecture-detail.jpg` | エコシステム概要図および初見向け全体アーキテクチャ詳細図 | 本リポジトリ側で管理 |
 
 ## 新規プロジェクト立ち上げ手順
 
