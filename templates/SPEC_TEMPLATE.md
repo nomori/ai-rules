@@ -1,3 +1,4 @@
+<!-- project-owned: 本ファイルは案件固有のため sync_rules.py の upgrade で上書きされません -->
 # SPEC.md（仕様・設計合意シート）
 
 > 本ファイルは `CORE_RULES.md` の「実装前に仕様を詰め切る（行き急がない）」ゲートを通過するための合意文書です。
@@ -10,6 +11,7 @@
 - **解決したい課題**: （今どんな手間・不具合・不便があるか）
 - **利用対象 / 環境**: （例: 自分専用 / Windows Chrome MV3 / Python 3.12 / ローカルPWA）
 - **適用ドメイン規約**: `DOMAIN_CHROME_EXT.md` / `DOMAIN_PYTHON.md` / `DOMAIN_WEB_TS.md`
+- **リポジトリ公開範囲**: Private / Public
 - **GitHub Issue 運用**: なし / あり
 
 ## 2. 運用フロー・UX（Who / When / How）

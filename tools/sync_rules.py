@@ -140,7 +140,7 @@ def render_agents_template(
     lines = normalize_newlines(template_text).splitlines()
     rendered: list[str] = []
     for line in lines:
-        if "`DOMAIN_*.md`" in line:
+        if line.lstrip().startswith("- `DOMAIN_*.md`"):
             if domain_filenames:
                 for domain_file in domain_filenames:
                     rendered.append(f"- `{domain_file}` — 適用ドメイン固有の技術・テスト規約")

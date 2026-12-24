@@ -1,3 +1,4 @@
+<!-- managed-by: ai-rules（本ファイルは直接編集しない。案件固有の例外は AGENTS.md / SPEC.md に記載） -->
 # DOMAIN_WEB_TS.md（Webフロントエンド / ローカルPWA 固有規約）
 
 本ファイルは `CORE_RULES.md` を補完する、Webアプリ・管理画面・ローカルPWA専用のルールです。

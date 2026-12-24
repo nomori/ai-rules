@@ -1,3 +1,4 @@
+<!-- managed-by: ai-rules（本ファイルは直接編集しない。案件固有の例外は AGENTS.md / SPEC.md に記載） -->
 # DOMAIN_PYTHON.md（Python / CLI / ローカルバッチ 固有規約）
 
 本ファイルは `CORE_RULES.md` を補完する、Pythonスクリプト・CLIツール・ローカルバッチ処理専用のルールです。

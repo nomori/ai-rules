@@ -1,3 +1,4 @@
+<!-- managed-by: ai-rules（本ファイルは直接編集しない。案件固有の例外は AGENTS.md / SPEC.md に記載） -->
 # DOMAIN_CHROME_EXT.md（Chrome拡張 固有規約）
 
 本ファイルは `CORE_RULES.md` を補完する、Chrome拡張機能（Manifest V3）専用のルールです。
