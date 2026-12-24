@@ -89,7 +89,7 @@ class TestInitAndUpgradeWorkflows(unittest.TestCase):
 
     def test_init_dry_run_makes_zero_side_effects(self) -> None:
         target = self.tmp_root / "new-proj"
-        actions = sync_rules.run_init(
+        actions, blocked = sync_rules.run_init(
             source_root=self.source,
             target=target,
             domains=["python"],
@@ -99,6 +99,7 @@ class TestInitAndUpgradeWorkflows(unittest.TestCase):
             register=True,
             dry_run=True,
         )
+        self.assertFalse(blocked)
         self.assertTrue(any(a.startswith("COPY CORE_RULES.md") for a in actions))
         self.assertFalse(target.exists())
         self.assertFalse(self.registry.exists())
@@ -109,7 +110,8 @@ class TestInitAndUpgradeWorkflows(unittest.TestCase):
         custom_spec = "# My custom SPEC\nkeep-me\n"
         (target / "SPEC.md").write_text(custom_spec, encoding="utf-8")
 
-        sync_rules.run_init(
+        # Initial adoption MUST block by default when same-name file exists in root
+        blocked_actions, blocked = sync_rules.run_init(
             source_root=self.source,
             target=target,
             domains=["chrome"],
@@ -119,6 +121,25 @@ class TestInitAndUpgradeWorkflows(unittest.TestCase):
             register=True,
             dry_run=False,
         )
+        self.assertTrue(blocked)
+        self.assertTrue(any("COLLISION_ROOT SPEC.md" in a for a in blocked_actions))
+        self.assertFalse((target / "CORE_RULES.md").exists())
+        self.assertFalse((target / ".ai-rules.json").exists())
+        self.assertFalse(self.registry.exists())
+
+        # Re-running with allow_existing_collisions proceeds while keeping SPEC.md untouched
+        _, blocked_after = sync_rules.run_init(
+            source_root=self.source,
+            target=target,
+            domains=["chrome"],
+            existing_project=True,
+            issue_mode="enabled",
+            registry_path=self.registry,
+            register=True,
+            dry_run=False,
+            allow_existing_collisions=True,
+        )
+        self.assertFalse(blocked_after)
 
         # Existing SPEC.md must not be overwritten
         self.assertEqual((target / "SPEC.md").read_text(encoding="utf-8"), custom_spec)
@@ -130,10 +151,10 @@ class TestInitAndUpgradeWorkflows(unittest.TestCase):
         )
         self.assertIn(str(target.resolve()), sync_rules.load_registry(self.registry))
 
-        # Running init a second time must be idempotent
+        # Running init a second time on already-managed project must be idempotent
         before_agents = (target / "AGENTS.md").read_text(encoding="utf-8")
         before_lessons = (target / "LESSONS.md").read_text(encoding="utf-8")
-        second_actions = sync_rules.run_init(
+        second_actions, second_blocked = sync_rules.run_init(
             source_root=self.source,
             target=target,
             domains=["chrome"],
@@ -143,11 +164,114 @@ class TestInitAndUpgradeWorkflows(unittest.TestCase):
             register=True,
             dry_run=False,
         )
+        self.assertFalse(second_blocked)
         self.assertIn("UNCHANGED CORE_RULES.md", second_actions)
         self.assertIn("SKIP_OWNED AGENTS.md (never overwritten)", second_actions)
         self.assertEqual((target / "AGENTS.md").read_text(encoding="utf-8"), before_agents)
         self.assertEqual((target / "LESSONS.md").read_text(encoding="utf-8"), before_lessons)
         self.assertEqual(len(sync_rules.load_registry(self.registry)), 1)
+
+    def test_init_blocks_on_subdir_collision_and_ignores_vendor_dirs(self) -> None:
+        target = self.tmp_root / "subdir-proj"
+        (target / "docs").mkdir(parents=True)
+        (target / "packages" / "web").mkdir(parents=True)
+        (target / "node_modules" / "pkg").mkdir(parents=True)
+
+        # Subdir collisions (case-insensitive) + vendor noise that should be ignored
+        (target / "docs" / "spec.md").write_text("# Old docs spec\n", encoding="utf-8")
+        (target / "packages" / "web" / "AGENTS.md").write_text("# Sub AGENTS\n", encoding="utf-8")
+        (target / "node_modules" / "pkg" / "SPEC.md").write_text("# Ignored\n", encoding="utf-8")
+
+        exit_code = sync_rules.main(
+            [
+                "--source",
+                str(self.source),
+                "--registry",
+                str(self.registry),
+                "init",
+                str(target),
+                "--domain",
+                "web",
+                "--existing",
+            ]
+        )
+        self.assertEqual(exit_code, 1)
+        self.assertFalse((target / "CORE_RULES.md").exists())
+        self.assertFalse((target / ".ai-rules.json").exists())
+
+        # Verify scan_name_collisions ignores node_modules
+        hits = sync_rules.scan_name_collisions(
+            target, ["CORE_RULES.md", "DOMAIN_WEB_TS.md", "AGENTS.md", "SPEC.md", "LESSONS.md"]
+        )
+        hit_paths = [h.relative_path for h in hits]
+        self.assertEqual(hit_paths, ["docs/spec.md", "packages/web/AGENTS.md"])
+
+        # With --allow-existing-collisions, init succeeds, warns, and records subdir files in AGENTS.md & status
+        actions, blocked = sync_rules.run_init(
+            source_root=self.source,
+            target=target,
+            domains=["web"],
+            existing_project=True,
+            issue_mode="none",
+            registry_path=self.registry,
+            register=True,
+            dry_run=False,
+            allow_existing_collisions=True,
+        )
+        self.assertFalse(blocked)
+        self.assertTrue(any("WARN_SUBDIR_COLLISION docs/spec.md" in a for a in actions))
+        agents_text = (target / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertIn("`docs/spec.md`", agents_text)
+        self.assertIn("`packages/web/AGENTS.md`", agents_text)
+
+        report = sync_rules.inspect_project(self.source, target)
+        self.assertEqual(
+            [h.relative_path for h in report.subdir_collisions],
+            ["docs/spec.md", "packages/web/AGENTS.md"],
+        )
+        formatted = sync_rules.format_status_report(report)
+        self.assertIn("[SUBDIR_SAME_NAME] docs/spec.md", formatted)
+
+    def test_preexisting_root_core_rules_never_auto_overwritten_on_later_upgrade(self) -> None:
+        target = self.tmp_root / "legacy-rules-proj"
+        target.mkdir()
+        legacy_core = "# Legacy project rules\nDO NOT OVERWRITE\n"
+        (target / "CORE_RULES.md").write_text(legacy_core, encoding="utf-8")
+
+        actions, blocked = sync_rules.run_init(
+            source_root=self.source,
+            target=target,
+            domains=["python"],
+            existing_project=True,
+            issue_mode="none",
+            registry_path=self.registry,
+            register=True,
+            dry_run=False,
+            allow_existing_collisions=True,
+            write_incoming=True,
+        )
+        self.assertFalse(blocked)
+        self.assertEqual((target / "CORE_RULES.md").read_text(encoding="utf-8"), legacy_core)
+        self.assertTrue((target / "CORE_RULES.md.incoming").is_file())
+        self.assertTrue(any("SKIP_EXISTING CORE_RULES.md" in a for a in actions))
+
+        # Baseline hash must NOT have been recorded for the unmanaged pre-existing file
+        meta = json.loads((target / ".ai-rules.json").read_text(encoding="utf-8"))
+        self.assertNotIn("CORE_RULES.md", meta["files"])
+
+        # Subsequent upstream release & upgrade MUST treat it as CONFLICT and keep legacy file intact
+        (self.source / "VERSION").write_text("2.0.0\n", encoding="utf-8")
+        upgrade_actions, had_conflict = sync_rules.run_upgrade(
+            source_root=self.source,
+            target=target,
+            dry_run=False,
+            write_incoming=False,
+            force=False,
+            show_diff=False,
+        )
+        self.assertTrue(had_conflict)
+        self.assertTrue(any("SKIP_CONFLICT CORE_RULES.md" in a for a in upgrade_actions))
+        self.assertEqual((target / "CORE_RULES.md").read_text(encoding="utf-8"), legacy_core)
 
     def test_upgrade_updates_clean_files_and_notifies_template_changes(self) -> None:
         target = self.tmp_root / "clean-proj"

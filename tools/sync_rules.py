@@ -43,6 +43,22 @@ TEMPLATE_MAP: dict[str, str] = {
 
 PROJECT_OWNED_FILES: frozenset[str] = frozenset(TEMPLATE_MAP.keys())
 
+IGNORED_SCAN_DIRS: frozenset[str] = frozenset(
+    {
+        ".git",
+        "node_modules",
+        ".venv",
+        "venv",
+        "__pycache__",
+        "dist",
+        "build",
+        ".next",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+    }
+)
+
 FileSyncState = Literal[
     "UP_TO_DATE",
     "UPDATE_AVAILABLE",
@@ -50,6 +66,13 @@ FileSyncState = Literal[
     "CONFLICT",
     "MISSING",
 ]
+
+
+@dataclass(frozen=True)
+class CollisionHit:
+    canonical_name: str
+    relative_path: str
+    location: Literal["ROOT", "SUBDIR"]
 
 
 @dataclass(frozen=True)
@@ -69,6 +92,7 @@ class ProjectStatusReport:
     domains: tuple[str, ...]
     synced_files: tuple[SyncFileStatus, ...]
     template_updates: tuple[str, ...]
+    subdir_collisions: tuple[CollisionHit, ...] = ()
     error: str | None = None
 
 
@@ -110,6 +134,7 @@ def render_agents_template(
     template_text: str,
     domain_filenames: Sequence[str],
     existing_project: bool,
+    subdir_collisions: Sequence[CollisionHit] = (),
 ) -> str:
     """Customize AGENTS.md template for selected domains and adoption mode."""
     lines = normalize_newlines(template_text).splitlines()
@@ -122,7 +147,7 @@ def render_agents_template(
             continue
         rendered.append(line)
 
-    if existing_project:
+    if existing_project or subdir_collisions:
         rendered.extend(
             [
                 "",
@@ -131,6 +156,11 @@ def render_agents_template(
                 "- 既存スタックの例外（該当があれば記入）: （例: 既存UIは現行構成を維持、新規ロジックのみ規約適用）",
             ]
         )
+        if subdir_collisions:
+            paths_str = ", ".join(f"`{hit.relative_path}`" for hit in subdir_collisions)
+            rendered.append(
+                f"- 別ディレクトリの既存同名ファイル（二重管理に注意・無断統合しない）: {paths_str}"
+            )
     return "\n".join(rendered) + "\n"
 
 
@@ -331,6 +361,45 @@ def unregister_project(registry_path: Path, target: Path, dry_run: bool) -> bool
 # ---------------------------------------------------------------------------
 
 
+def scan_name_collisions(
+    target: Path,
+    candidate_names: Sequence[str],
+) -> list[CollisionHit]:
+    """Scan target root and subdirectories for case-insensitive same-name files.
+
+    Skips VCS/dependency/build directories listed in IGNORED_SCAN_DIRS.
+    """
+    if not target.exists() or not target.is_dir():
+        return []
+
+    lookup = {name.lower(): name for name in candidate_names}
+    hits: list[CollisionHit] = []
+    resolved_root = target.resolve()
+
+    for current_dir, dirnames, filenames in os.walk(resolved_root, topdown=True):
+        dirnames[:] = [
+            d for d in dirnames if d not in IGNORED_SCAN_DIRS
+        ]
+        current_path = Path(current_dir)
+        is_root = current_path == resolved_root
+        for fname in filenames:
+            canonical = lookup.get(fname.lower())
+            if canonical is None:
+                continue
+            rel = (current_path / fname).relative_to(resolved_root).as_posix()
+            location: Literal["ROOT", "SUBDIR"] = "ROOT" if is_root else "SUBDIR"
+            hits.append(
+                CollisionHit(
+                    canonical_name=canonical,
+                    relative_path=rel,
+                    location=location,
+                )
+            )
+
+    hits.sort(key=lambda h: (0 if h.location == "ROOT" else 1, h.relative_path.lower()))
+    return hits
+
+
 def run_init(
     source_root: Path,
     target: Path,
@@ -340,25 +409,38 @@ def run_init(
     registry_path: Path,
     register: bool,
     dry_run: bool,
-) -> list[str]:
-    """Initialize or migrate a target project to ai-rules. Idempotent and safe."""
+    allow_existing_collisions: bool = False,
+    write_incoming: bool = False,
+) -> tuple[list[str], bool]:
+    """Initialize or migrate a target project to ai-rules.
+
+    Stops without writing anything if same-name files already exist in root
+    or subdirectories on initial adoption unless allow_existing_collisions=True.
+    Returns (action_log, blocked_by_collision).
+    """
     actions: list[str] = []
     domain_files = resolve_domain_filenames(domains)
     version = read_source_version(source_root)
     now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
 
-    if not target.exists():
-        actions.append(f"CREATE_DIR {target}")
-        if not dry_run:
-            target.mkdir(parents=True, exist_ok=True)
-    elif not target.is_dir():
+    if target.exists() and not target.is_dir():
         raise ValueError(f"Target path is not a directory: {target}")
 
     existing_meta = load_meta(target) if target.exists() else None
+    is_initial_adoption = existing_meta is None
+
     recorded_files: dict[str, str] = {}
     if isinstance(existing_meta, dict) and isinstance(existing_meta.get("files"), dict):
         recorded_files = {
             str(k): str(v) for k, v in existing_meta["files"].items()
+        }
+
+    known_subdirs: set[str] = set()
+    if isinstance(existing_meta, dict) and isinstance(
+        existing_meta.get("known_subdir_collisions"), list
+    ):
+        known_subdirs = {
+            str(item) for item in existing_meta["known_subdir_collisions"] if isinstance(item, str)
         }
 
     # Preserve previously selected domains when re-running init without overwriting
@@ -372,20 +454,77 @@ def run_init(
             merged_domains.append(item)
 
     sync_targets = ["CORE_RULES.md", *merged_domains]
+    planned_names = [*sync_targets, "AGENTS.md", "SPEC.md", "LESSONS.md"]
+
+    # Pre-flight collision scan across root AND subdirectories
+    all_collisions = scan_name_collisions(target, planned_names) if target.exists() else []
+    subdir_collisions = [h for h in all_collisions if h.location == "SUBDIR"]
+    blocking_collisions: list[CollisionHit] = []
+
+    if is_initial_adoption:
+        blocking_collisions = list(all_collisions)
+    else:
+        for hit in all_collisions:
+            if hit.location == "SUBDIR" and hit.relative_path not in known_subdirs:
+                blocking_collisions.append(hit)
+            elif (
+                hit.location == "ROOT"
+                and hit.canonical_name not in PROJECT_OWNED_FILES
+                and hit.canonical_name not in recorded_files
+            ):
+                blocking_collisions.append(hit)
+
+    for hit in blocking_collisions:
+        actions.append(
+            f"COLLISION_{hit.location} {hit.relative_path} (conflicts with {hit.canonical_name})"
+        )
+
+    if blocking_collisions and not allow_existing_collisions:
+        actions.append(
+            "ABORTED_ON_COLLISION: Existing same-name files detected in root or subdirectories. Nothing was written."
+        )
+        actions.append(
+            "HINT: Review/consolidate existing files first, or re-run with --allow-existing-collisions (add --write-incoming to export *.incoming files for safe merge)."
+        )
+        return actions, True
+
+    if not target.exists():
+        actions.append(f"CREATE_DIR {target}")
+        if not dry_run:
+            target.mkdir(parents=True, exist_ok=True)
+
+    for hit in subdir_collisions:
+        actions.append(
+            f"WARN_SUBDIR_COLLISION {hit.relative_path} (kept untouched; watch for duplicate with root {hit.canonical_name})"
+        )
+
     for filename in sync_targets:
         upstream_path = get_upstream_rule_path(source_root, filename)
         upstream_text = read_utf8(upstream_path)
         upstream_hash = sha256_text(upstream_text)
         dest_path = target / filename
 
-        if dest_path.exists():
-            current_hash = sha256_text(read_utf8(dest_path))
-            if current_hash == upstream_hash:
+        # Also check case-insensitive match in root so Windows/POSIX behave consistently
+        root_case_hits = [
+            h for h in all_collisions if h.location == "ROOT" and h.canonical_name == filename
+        ]
+        if dest_path.exists() or root_case_hits:
+            actual_path = dest_path if dest_path.exists() else (target / root_case_hits[0].relative_path)
+            current_hash = sha256_text(read_utf8(actual_path))
+            if current_hash == upstream_hash and actual_path.name == filename:
                 actions.append(f"UNCHANGED {filename}")
                 recorded_files[filename] = upstream_hash
             else:
-                actions.append(f"SKIP_EXISTING {filename} (already exists; use upgrade to sync)")
-                recorded_files.setdefault(filename, current_hash)
+                # Never overwrite pre-existing rule files and never record an unmanaged
+                # file's hash as a clean baseline (prevents accidental overwrite on upgrade).
+                actions.append(
+                    f"SKIP_EXISTING {actual_path.name} (preserved untouched; unmanaged baseline)"
+                )
+                if write_incoming:
+                    incoming_path = target / f"{filename}.incoming"
+                    actions.append(f"WRITE_INCOMING {incoming_path.name}")
+                    if not dry_run:
+                        write_utf8_atomic(incoming_path, upstream_text)
         else:
             actions.append(f"COPY {filename}")
             if not dry_run:
@@ -395,20 +534,40 @@ def run_init(
     # Project-owned files: NEVER overwrite if already present
     for target_name in ("AGENTS.md", "SPEC.md", "LESSONS.md"):
         dest_path = target / target_name
-        if dest_path.exists():
-            actions.append(f"SKIP_OWNED {target_name} (never overwritten)")
-            continue
+        root_case_hits = [
+            h for h in all_collisions if h.location == "ROOT" and h.canonical_name == target_name
+        ]
         tpl_text = read_utf8(get_upstream_template_path(source_root, target_name))
         if target_name == "AGENTS.md":
-            rendered = render_agents_template(tpl_text, merged_domains, existing_project)
+            rendered = render_agents_template(
+                tpl_text,
+                merged_domains,
+                existing_project,
+                subdir_collisions=subdir_collisions,
+            )
         elif target_name == "SPEC.md":
             rendered = render_spec_template(tpl_text, merged_domains, issue_mode)
         else:
             rendered = tpl_text
+
+        if dest_path.exists() or root_case_hits:
+            actual_name = dest_path.name if dest_path.exists() else root_case_hits[0].relative_path
+            actions.append(f"SKIP_OWNED {actual_name} (never overwritten)")
+            if write_incoming:
+                incoming_path = target / f"{target_name}.incoming"
+                actions.append(f"WRITE_INCOMING {incoming_path.name}")
+                if not dry_run:
+                    write_utf8_atomic(incoming_path, rendered)
+            continue
+
         actions.append(f"CREATE {target_name}")
         if not dry_run:
             write_utf8_atomic(dest_path, rendered)
 
+    merged_known_subdirs = sorted(
+        known_subdirs | {h.relative_path for h in subdir_collisions},
+        key=str.lower,
+    )
     meta: dict[str, object] = {
         "schema_version": 1,
         "rules_version": version,
@@ -423,6 +582,7 @@ def run_init(
         "updated_at": now_iso,
         "files": recorded_files,
         "template_hashes": compute_template_hashes(source_root),
+        "known_subdir_collisions": merged_known_subdirs,
     }
     save_meta(target, meta, dry_run=dry_run)
     actions.append(f"WRITE {META_FILENAME} (v{version})")
@@ -434,7 +594,7 @@ def run_init(
         else:
             actions.append(f"ALREADY_REGISTERED {target.resolve()}")
 
-    return actions
+    return actions, False
 
 
 def inspect_project(source_root: Path, target: Path) -> ProjectStatusReport:
@@ -525,6 +685,14 @@ def inspect_project(source_root: Path, target: Path) -> ProjectStatusReport:
         if recorded_tpl_hashes.get(tpl_target) != latest_hash:
             template_updates.append(tpl_target)
 
+    subdir_hits = tuple(
+        h
+        for h in scan_name_collisions(
+            target, ("CORE_RULES.md", *domains, "AGENTS.md", "SPEC.md", "LESSONS.md")
+        )
+        if h.location == "SUBDIR"
+    )
+
     return ProjectStatusReport(
         target=target,
         exists=True,
@@ -534,6 +702,7 @@ def inspect_project(source_root: Path, target: Path) -> ProjectStatusReport:
         domains=domains,
         synced_files=tuple(sync_statuses),
         template_updates=tuple(template_updates),
+        subdir_collisions=subdir_hits,
     )
 
 
@@ -672,6 +841,10 @@ def format_status_report(report: ProjectStatusReport) -> str:
         lines.append(
             f"  [TEMPLATE_NOTICE ] {tpl_name} - upstream template changed (manual review)"
         )
+    for hit in report.subdir_collisions:
+        lines.append(
+            f"  [SUBDIR_SAME_NAME] {hit.relative_path} - same name as root {hit.canonical_name}"
+        )
     return "\n".join(lines)
 
 
@@ -732,6 +905,16 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("none", "enabled"),
         default="none",
         help="Initial GitHub Issue mode recorded in SPEC.md (default: none).",
+    )
+    init_p.add_argument(
+        "--allow-existing-collisions",
+        action="store_true",
+        help="Proceed even when same-name files exist in root or subdirectories (existing files are never overwritten).",
+    )
+    init_p.add_argument(
+        "--write-incoming",
+        action="store_true",
+        help="When skipping existing root files with --allow-existing-collisions, write *.incoming files for safe merge.",
     )
     init_p.add_argument(
         "--no-register",
@@ -818,7 +1001,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         if args.command == "init":
-            actions = run_init(
+            actions, blocked = run_init(
                 source_root=source_root,
                 target=args.target,
                 domains=args.domain,
@@ -827,11 +1010,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                 registry_path=registry_path,
                 register=not args.no_register,
                 dry_run=args.dry_run,
+                allow_existing_collisions=args.allow_existing_collisions,
+                write_incoming=args.write_incoming,
             )
             prefix = "[dry-run] " if args.dry_run else ""
             for act in actions:
                 sys.stdout.write(f"{prefix}{act}\n")
-            return 0
+            return 1 if blocked else 0
 
         if args.command == "status":
             targets = resolve_targets(args.targets, args.all, registry_path)

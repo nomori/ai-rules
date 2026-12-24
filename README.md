@@ -62,6 +62,10 @@ Google Antigravity 等の AI コーディングエージェント向けに、個
 すでに動いているルール未導入のプロジェクトへ本規約を途中導入する場合、**初日から全コードへ一括適用しようとすると破綻しやすい**ため、以下の注意点と段階導入を守ってください。
 
 ### 適用時の注意点
+- **同一ファイル・別ディレクトリの同名ファイルに細心の注意を払う**:
+  - ルート直下にすでに `CORE_RULES.md` / `AGENTS.md` / `SPEC.md` / `LESSONS.md` 等がある場合、絶対に無断上書きしない。
+  - 別ディレクトリ配下（例: `docs/SPEC.md`、`packages/web/AGENTS.md`、`notes/LESSONS.md`、大文字小文字違い含む）に同名ファイルがある場合も、そのままルートへ同名ファイルを置くと **二重管理や AI エージェントの誤読・競合** を招くため、必ず事前に棚卸しして統合方針を決める。
+  - `sync_rules.py init` は初回適用時にルートおよび全サブディレクトリ（`.git` / `node_modules` / `.venv` 等は除外）を自動スキャンし、**同名ファイルを1件でも検知したら何も書き込まず停止**します。確認のうえ進める場合のみ `--allow-existing-collisions`（安全マージ用に `--write-incoming` 併用可）を指定してください。
 - **既存コードへの遡及適用を禁止（差分適用）**: 導入直後に既存コードを規約に合わせて全面リファクタしない。**これから新規作成・変更する範囲だけ**に適用し、既存部分の整理は別ターンの代謝タスクに回す。
 - **既存技術スタックとの衝突は「例外」で吸収する**: たとえば既存の Chrome 拡張が React / Webpack を採用済みなど `DOMAIN_*.md` の制約と合わない場合、無理に載せ替えず `AGENTS.md` または `SPEC.md` に例外を1〜2行明記する（例: `既存UIはReact維持、新規ロジックのみ規約適用`）。
 - **テストゼロから一気に網羅しない**: 既存コード全体のテスト整備を先にやろうとせず、**次に触る箇所の周辺だけ特性テストを1〜3本追加**して安全網を少しずつ広げる（テスト環境自体が未構築なら、最初はビルド確認＋手動確認3行から始める）。
@@ -69,12 +73,19 @@ Google Antigravity 等の AI コーディングエージェント向けに、個
 - **`.gitignore` と既存追跡ファイルを最初に点検する**: ルール未導入の期間に `.env`・出力データ・キャッシュ等が Git 追跡済みになっていないか導入時に一度確認する。
 
 ### 段階導入ステップ
-1. **既存プロジェクト向けフラグ付きで最小セットを配置する**:
+1. **既存プロジェクト向けフラグ付きで衝突チェック＆配置する**:
    ```powershell
+   # まずは --dry-run で衝突（ルート・別ディレクトリ同名ファイル）と予定操作を確認
    python tools/sync_rules.py init "C:\project\legacy-app" --domain python --existing --dry-run
+
+   # 衝突がなければそのまま導入
    python tools/sync_rules.py init "C:\project\legacy-app" --domain python --existing
+
+   # 同名ファイルが既存にあり、確認のうえで既存を保護しつつ並置（*.incoming 出力）して導入する場合
+   python tools/sync_rules.py init "C:\project\legacy-app" --domain python --existing --allow-existing-collisions --write-incoming
    ```
-   - 既存の `SPEC.md` / `LESSONS.md` / `AGENTS.md` があっても上書きせず、`AGENTS.md` 新規作成時は「既存スタック例外」記入欄を自動で追記します。
+   - 既存のルートファイルは `--allow-existing-collisions` でも**一切上書きせず**、未管理の既存規約ファイルは後の `upgrade` でも自動上書きされないよう保護します。
+   - 別ディレクトリの同名ファイルが見つかった場合は `AGENTS.md` の例外メモと `.ai-rules.json` に記録され、`status` でも `[SUBDIR_SAME_NAME]` として継続表示されます。
 2. **現状棚卸しプロンプトを投げる（まだコードは変えない）**:
    ```text
    この既存プロジェクトへ CORE_RULES.md を段階導入したいです。
