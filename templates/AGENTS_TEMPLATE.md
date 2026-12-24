@@ -8,6 +8,7 @@
 - `SPEC.md` — 仕様・設計合意シートおよび検証コマンド
 - `LESSONS.md` — 過去の教訓・盲点メモ（実装前点検で必ず確認）
 
-## 作業開始時の基本ルール
+## 基本ルール
 - **新規作成・構造変更**: まず `SPEC.md` を埋める壁打ちから入り、ユーザーの合意前に実装へ進まない。
 - **既存への機能追加・改修**: コードを書く前に `CORE_RULES.md` の `Testing & Regression Protection` と `SPEC.md` の `Pre-Implementation Regression Check` に従い、点検結果だけ報告する。
+- **自己改善（事象発生時のみ）**: 手戻り・盲点・軌道修正が起きた場合は `CORE_RULES.md` §8 に従い `LESSONS.md` へ1行追記して完了報告で共有する（`CORE_RULES.md` / `DOMAIN_*.md` の変更は提案のみ・承認必須）。

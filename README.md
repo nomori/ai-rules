@@ -50,3 +50,15 @@ Google Antigravity 等の AI コーディングエージェント向けに、個
 ```text
 CORE_RULES.md の Testing & Regression Protection と SPEC.md の Pre-Implementation Regression Check に従い、まずはコードを書かずに点検結果だけ報告してください。
 ```
+
+## 振り返り・自己改善プロンプト（案件 → `ai-rules` 還流）
+
+`LESSONS.md` が 15〜20 行を超えたときや案件の節目に以下を投げると、教訓の棚卸しと `ai-rules` 本体への昇格候補・不要ルールの削除候補をまとめて抽出できます。
+
+```text
+CORE_RULES.md の自己改善プロセスに従い、LESSONS.md と現行ルールを棚卸ししてください。
+1) テストやツールで機械化できて削除できる項目
+2) [汎用] 付きなど親リポジトリ（ai-rules）へ昇格すべき候補
+3) 形骸化・過剰で削れる既存ルール
+に分けて、まだファイルは編集せず提案だけ報告してください。
+```
