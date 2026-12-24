@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 from typing import Sequence
 
+from sync_rules_lib.ai_mode import build_ai_mode_report, format_ai_mode_markdown
 from sync_rules_lib.cli_parser import build_parser
 from sync_rules_lib.fs import load_registry, register_project, unregister_project
 from sync_rules_lib.init_cmd import run_init
@@ -70,6 +71,24 @@ def _pick_setup_source(explicit_source: Path | None, source_dir: Path | None) ->
     return REPO_ROOT
 
 
+def _emit_ai_mode(
+    source_root: Path,
+    target: Path,
+    domains: Sequence[str],
+    fmt: str,
+) -> int:
+    report = build_ai_mode_report(
+        source_root=source_root,
+        target=target,
+        requested_domains=domains,
+    )
+    if fmt == "markdown":
+        sys.stdout.write(format_ai_mode_markdown(report))
+    else:
+        sys.stdout.write(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -89,6 +108,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 config_path=config_path,
                 remote_url=args.remote_url,
                 dry_run=args.dry_run,
+                install_skill=args.install_skill,
+                skill_dest_dir=args.skill_dir,
             )
             prefix = "[dry-run] " if args.dry_run else ""
             for act in actions:
@@ -98,7 +119,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         source_root = resolve_source_root(args.source, config_path=config_path)
         registry_path = resolve_registry_path(args.registry, source_root)
 
+        if args.command == "ai-mode":
+            return _emit_ai_mode(source_root, args.target, args.domain, args.format)
+
         if args.command == "init":
+            if args.ai_mode:
+                return _emit_ai_mode(source_root, args.target, args.domain, args.format)
             actions, blocked = run_init(
                 source_root=source_root,
                 target=args.target,
@@ -161,6 +187,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1 if any_conflict else 0
 
         if args.command == "pull":
+            if args.ai_mode:
+                return _emit_ai_mode(source_root, args.target, (), args.format)
             target = args.target.resolve()
             prefix = "[dry-run] " if args.dry_run else ""
             sys.stdout.write(f"=== {target} (source: {source_root}) ===\n")

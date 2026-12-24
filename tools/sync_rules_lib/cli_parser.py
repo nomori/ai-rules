@@ -5,7 +5,10 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from sync_rules_lib.source import DEFAULT_HOME_CONFIG_PATH
+from sync_rules_lib.source import (
+    DEFAULT_HOME_CONFIG_PATH,
+    DEFAULT_SKILL_DEST_DIR,
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -57,9 +60,45 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional GitHub remote URL reserved for future remote sync.",
     )
     setup_p.add_argument(
+        "--install-skill",
+        action="store_true",
+        help="Also install the Antigravity interactive skill into ~/.gemini/config/skills/.",
+    )
+    setup_p.add_argument(
+        "--skill-dir",
+        type=Path,
+        default=DEFAULT_SKILL_DEST_DIR,
+        help="Destination directory for --install-skill (default: ~/.gemini/config/skills).",
+    )
+    setup_p.add_argument(
         "--dry-run",
         action="store_true",
-        help="Preview config update without writing any files.",
+        help="Preview config/skill update without writing any files.",
+    )
+
+    # ai-mode (read-only diagnostic for interactive adoption / update)
+    aimode_p = subparsers.add_parser(
+        "ai-mode",
+        help="Read-only structured diagnostic for interactive AI rule adoption or updates.",
+    )
+    aimode_p.add_argument(
+        "target",
+        nargs="?",
+        type=Path,
+        default=Path("."),
+        help="Target project directory (default: current directory).",
+    )
+    aimode_p.add_argument(
+        "--domain",
+        action="append",
+        default=[],
+        help="Optional domain override for adopt mode: chrome, python, web, none (repeatable).",
+    )
+    aimode_p.add_argument(
+        "--format",
+        choices=("json", "markdown"),
+        default="json",
+        help="Output format (default: json).",
     )
 
     # init
@@ -103,6 +142,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--dry-run",
         action="store_true",
         help="Preview changes without writing any files.",
+    )
+    init_p.add_argument(
+        "--ai-mode",
+        action="store_true",
+        help="Read-only mode: output structured diagnostic report without writing any files.",
+    )
+    init_p.add_argument(
+        "--format",
+        choices=("json", "markdown"),
+        default="json",
+        help="Output format when --ai-mode is set (default: json).",
     )
 
     # status
@@ -179,6 +229,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--register",
         action="store_true",
         help="Also register this child project in the parent's local registry.",
+    )
+    pull_p.add_argument(
+        "--ai-mode",
+        action="store_true",
+        help="Read-only mode: output structured diagnostic report with diffs without modifying files.",
+    )
+    pull_p.add_argument(
+        "--format",
+        choices=("json", "markdown"),
+        default="json",
+        help="Output format when --ai-mode is set (default: json).",
     )
 
     # propose (child -> parent inbox)

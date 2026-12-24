@@ -9,6 +9,7 @@ under tools/sync_rules_lib/:
 - init_cmd.py    : init workflow
 - upgrade_cmd.py : inspect_project and upgrade workflows
 - promote_cmd.py : child-to-parent propose and collect workflows (PROMOTION_INBOX.md)
+- ai_mode.py     : read-only diagnostic report for interactive AI adoption/updates
 - cli_parser.py  : argparse subcommand definitions
 - cli.py         : command dispatch, status formatting, and main()
 """
@@ -22,6 +23,11 @@ _TOOLS_DIR = str(Path(__file__).resolve().parent)
 if _TOOLS_DIR not in sys.path:
     sys.path.insert(0, _TOOLS_DIR)
 
+from sync_rules_lib.ai_mode import (  # noqa: E402
+    build_ai_mode_report,
+    detect_project_facts,
+    format_ai_mode_markdown,
+)
 from sync_rules_lib.cli import (  # noqa: E402
     cli_entry,
     format_status_report,
@@ -83,7 +89,9 @@ from sync_rules_lib.promote_cmd import (  # noqa: E402
 )
 from sync_rules_lib.source import (  # noqa: E402
     DEFAULT_HOME_CONFIG_PATH,
+    DEFAULT_SKILL_DEST_DIR,
     ENV_SOURCE_VAR,
+    INTERACTIVE_SKILL_NAME,
     UserConfig,
     load_user_config,
     resolve_registry_path,
@@ -97,11 +105,13 @@ __all__ = [
     "CollisionHit",
     "DEFAULT_HOME_CONFIG_PATH",
     "DEFAULT_REGISTRY_PATH",
+    "DEFAULT_SKILL_DEST_DIR",
     "DOMAIN_MAP",
     "ENV_SOURCE_VAR",
     "FileSyncState",
     "IGNORED_SCAN_DIRS",
     "INBOX_FILENAME",
+    "INTERACTIVE_SKILL_NAME",
     "META_FILENAME",
     "PROJECT_OWNED_FILES",
     "ProjectMeta",
@@ -111,14 +121,17 @@ __all__ = [
     "TEMPLATE_MAP",
     "UserConfig",
     "VERSION_FILENAME",
+    "build_ai_mode_report",
     "build_parser",
     "build_unified_diff",
     "classify_sync_file",
     "cli_entry",
     "compute_proposal_id",
     "compute_template_hashes",
+    "detect_project_facts",
     "extract_universal_lessons",
     "find_root_file_case_insensitive",
+    "format_ai_mode_markdown",
     "format_inbox_entry",
     "format_status_report",
     "get_upstream_rule_path",

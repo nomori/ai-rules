@@ -1,0 +1,328 @@
+"""Read-only diagnostic inspector for interactive AI rule adoption and updates.
+
+Never modifies any files in the target or parent repository. Produces
+deterministic JSON or Markdown facts so an AI agent (or human) can run an
+interactive interview to decide exceptions, collision handling, and merge plans.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Sequence
+
+from sync_rules_lib.fs import (
+    find_root_file_case_insensitive,
+    get_upstream_rule_path,
+    read_source_version,
+    read_utf8,
+    scan_name_collisions,
+)
+from sync_rules_lib.logic import build_unified_diff, resolve_domain_filenames
+from sync_rules_lib.models import META_FILENAME, TEMPLATE_MAP
+from sync_rules_lib.upgrade_cmd import inspect_project
+
+_OTHER_AGENT_PATHS: tuple[str, ...] = (
+    "CLAUDE.md",
+    "GEMINI.md",
+    ".cursorrules",
+    ".cursor/rules",
+    ".agents/rules",
+    ".github/copilot-instructions.md",
+)
+
+_VERIFY_SCRIPT_KEYS: tuple[str, ...] = (
+    "build",
+    "typecheck",
+    "type-check",
+    "check",
+    "lint",
+    "test",
+)
+
+
+def _read_json_safe(path: Path) -> dict[str, object] | None:
+    if not path.is_file():
+        return None
+    try:
+        parsed = json.loads(read_utf8(path))
+    except (OSError, ValueError, json.JSONDecodeError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _find_chrome_manifest(target: Path) -> dict[str, object] | None:
+    for rel in ("manifest.json", "public/manifest.json", "src/manifest.json"):
+        data = _read_json_safe(target / rel)
+        if data is not None and "manifest_version" in data:
+            return data
+    return None
+
+
+def _collect_package_deps(pkg: dict[str, object]) -> set[str]:
+    deps: set[str] = set()
+    for key in ("dependencies", "devDependencies"):
+        section = pkg.get(key)
+        if isinstance(section, dict):
+            deps.update(str(k).lower() for k in section.keys())
+    return deps
+
+
+def _audit_gitignore(
+    target: Path,
+    has_node: bool,
+    has_python: bool,
+) -> dict[str, object]:
+    gitignore_path = target / ".gitignore"
+    if not gitignore_path.is_file():
+        recommended = [".env", "*.incoming", "*.bak"]
+        if has_node:
+            recommended.append("node_modules/")
+        if has_python:
+            recommended.extend([".venv/", "__pycache__/"])
+        return {"exists": False, "missing_recommended": recommended}
+
+    try:
+        content = read_utf8(gitignore_path)
+    except (OSError, UnicodeDecodeError):
+        return {"exists": True, "missing_recommended": [], "read_error": True}
+
+    lines = [
+        line.strip()
+        for line in content.splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+
+    def _has_pattern(tokens: Sequence[str]) -> bool:
+        return any(any(tok in line for tok in tokens) for line in lines)
+
+    missing: list[str] = []
+    if not _has_pattern((".env",)):
+        missing.append(".env")
+    if not _has_pattern(("*.incoming", ".incoming")):
+        missing.append("*.incoming")
+    if not _has_pattern(("*.bak", ".bak")):
+        missing.append("*.bak")
+    if has_node and not _has_pattern(("node_modules",)):
+        missing.append("node_modules/")
+    if has_python:
+        if not _has_pattern((".venv", "venv")):
+            missing.append(".venv/")
+        if not _has_pattern(("__pycache__",)):
+            missing.append("__pycache__/")
+
+    return {"exists": True, "missing_recommended": missing}
+
+
+def detect_project_facts(target: Path) -> dict[str, object]:
+    """Inspect a project directory read-only and summarize stack/tool facts."""
+    detected_domains: list[str] = []
+    stack_notes: list[str] = []
+    verify_commands: list[str] = []
+
+    pkg = _read_json_safe(target / "package.json")
+    pkg_deps = _collect_package_deps(pkg) if pkg is not None else set()
+    has_node = pkg is not None
+
+    manifest = _find_chrome_manifest(target)
+    if manifest is not None:
+        detected_domains.append("chrome")
+        if manifest.get("manifest_version") != 3:
+            stack_notes.append(
+                "Chrome拡張が Manifest V3 以外（MV2等）です（DOMAIN_CHROME_EXT.md は MV3 準拠）。例外または移行方針を確認してください。"
+            )
+        if "react" in pkg_deps:
+            stack_notes.append(
+                "Chrome拡張に React が導入済みです（DOMAIN_CHROME_EXT.md は原則 React 不使用）。既存UI維持の例外記載候補です。"
+            )
+        if "webpack" in pkg_deps:
+            stack_notes.append(
+                "Chrome拡張に Webpack が導入済みです（DOMAIN_CHROME_EXT.md は Vite/esbuild 推奨）。既存ビルド維持の例外記載候補です。"
+            )
+
+    has_python = (
+        (target / "pyproject.toml").is_file()
+        or (target / "requirements.txt").is_file()
+        or (target / "setup.py").is_file()
+        or any(target.glob("*.py"))
+        or any((target / "src").glob("*.py"))
+        or any((target / "tools").glob("*.py"))
+    )
+    if has_python:
+        detected_domains.append("python")
+        if (target / "requirements.txt").is_file():
+            stack_notes.append(
+                "requirements.txt を検出しました（DOMAIN_PYTHON.md は標準ライブラリ優先）。既存の外部依存は維持する方針を確認してください。"
+            )
+
+    if pkg is not None and "chrome" not in detected_domains:
+        if pkg_deps & {"react", "vite", "next", "vue", "svelte"} or (target / "index.html").is_file():
+            detected_domains.append("web")
+            if "next" in pkg_deps:
+                stack_notes.append(
+                    "Next.js を検出しました（DOMAIN_WEB_TS.md は Vite 標準）。既存フレームワーク維持の例外記載候補です。"
+                )
+            if pkg_deps & {"redux", "@reduxjs/toolkit", "zustand"}:
+                stack_notes.append(
+                    "状態管理ライブラリ（Redux/Zustand等）を検出しました（DOMAIN_WEB_TS.md は標準フック優先）。例外記載候補です。"
+                )
+
+    if pkg is not None and isinstance(pkg.get("scripts"), dict):
+        scripts = pkg["scripts"]
+        for key in _VERIFY_SCRIPT_KEYS:
+            if key in scripts:
+                verify_commands.append(f"npm run {key}")
+    if has_python and (target / "tests").is_dir():
+        verify_commands.append("python -m unittest discover -s tests -v")
+
+    existing_agent_files = [
+        rel for rel in _OTHER_AGENT_PATHS if (target / rel).exists()
+    ]
+
+    return {
+        "detected_domains": detected_domains,
+        "detected_stack_notes": stack_notes,
+        "detected_verify_commands": verify_commands,
+        "existing_agent_files": existing_agent_files,
+        "gitignore_audit": _audit_gitignore(target, has_node=has_node, has_python=has_python),
+    }
+
+
+def _build_adopt_section(
+    target: Path,
+    domains: Sequence[str],
+) -> dict[str, object]:
+    domain_files = resolve_domain_filenames(domains)
+    planned_names = ["CORE_RULES.md", *domain_files, "AGENTS.md", "SPEC.md", "LESSONS.md"]
+    collisions = scan_name_collisions(target, planned_names)
+
+    domain_flags = " ".join(f"--domain {d}" for d in domains)
+    base_cmd = f'ai-rules init "{target}"'
+    if domain_flags:
+        base_cmd = f"{base_cmd} {domain_flags}"
+    base_cmd = f"{base_cmd} --existing"
+
+    commands = [f"{base_cmd} --dry-run"]
+    if collisions:
+        commands.append(f"{base_cmd} --allow-existing-collisions --write-incoming")
+    else:
+        commands.append(base_cmd)
+
+    return {
+        "selected_domains": list(domains),
+        "planned_files": planned_names,
+        "collisions": [
+            {
+                "location": hit.location,
+                "relative_path": hit.relative_path,
+                "conflicts_with": hit.canonical_name,
+            }
+            for hit in collisions
+        ],
+        "recommended_commands": commands,
+    }
+
+
+def _build_update_section(source_root: Path, target: Path) -> dict[str, object]:
+    report = inspect_project(source_root, target)
+    synced_entries: list[dict[str, object]] = []
+    has_conflict = False
+
+    for item in report.synced_files:
+        entry: dict[str, object] = {
+            "filename": item.filename,
+            "state": item.state,
+            "detail": item.detail,
+        }
+        if item.state in ("LOCALLY_MODIFIED", "CONFLICT"):
+            has_conflict = True
+        if item.state != "UP_TO_DATE":
+            upstream_path = get_upstream_rule_path(source_root, item.filename)
+            if upstream_path.is_file():
+                actual_path = find_root_file_case_insensitive(target, item.filename)
+                try:
+                    local_text = read_utf8(actual_path) if actual_path is not None else ""
+                    upstream_text = read_utf8(upstream_path)
+                    entry["diff"] = build_unified_diff(local_text, upstream_text, item.filename)
+                except (OSError, UnicodeDecodeError):
+                    entry["diff"] = ""
+        synced_entries.append(entry)
+
+    commands = [f'ai-rules pull "{target}" --dry-run --diff']
+    if has_conflict:
+        commands.append(f'ai-rules pull "{target}" --write-incoming --diff')
+        commands.append(f'ai-rules pull "{target}" --force  # 共通規約を最新へ統一（.bak保存）')
+    else:
+        commands.append(f'ai-rules pull "{target}"')
+
+    return {
+        "error": report.error,
+        "installed_version": report.installed_version,
+        "latest_version": report.latest_version,
+        "domains": list(report.domains),
+        "synced_files": synced_entries,
+        "template_updates": [
+            {"target_file": name, "upstream_template": f"templates/{TEMPLATE_MAP[name]}"}
+            for name in report.template_updates
+        ],
+        "subdir_collisions": [
+            {"relative_path": h.relative_path, "conflicts_with": h.canonical_name}
+            for h in report.subdir_collisions
+        ],
+        "recommended_commands": commands,
+    }
+
+
+def build_ai_mode_report(
+    source_root: Path,
+    target: Path,
+    requested_domains: Sequence[str] = (),
+) -> dict[str, object]:
+    """Build a complete read-only diagnostic payload for interactive AI guidance."""
+    resolved_target = target.expanduser().resolve()
+    if not resolved_target.exists() or not resolved_target.is_dir():
+        raise ValueError(f"Target directory not found: {resolved_target}")
+
+    facts = detect_project_facts(resolved_target)
+    managed = (resolved_target / META_FILENAME).is_file()
+    mode = "update" if managed else "adopt"
+
+    payload: dict[str, object] = {
+        "schema_version": 1,
+        "read_only": True,
+        "mode": mode,
+        "target": str(resolved_target),
+        "latest_rules_version": read_source_version(source_root),
+        "project_summary": facts,
+    }
+
+    if mode == "adopt":
+        detected = facts["detected_domains"]
+        effective_domains = (
+            list(requested_domains)
+            if requested_domains
+            else (list(detected) if isinstance(detected, list) else [])
+        )
+        payload["adopt"] = _build_adopt_section(resolved_target, effective_domains)
+    else:
+        payload["update"] = _build_update_section(source_root, resolved_target)
+
+    return payload
+
+
+def format_ai_mode_markdown(report: dict[str, object]) -> str:
+    """Format the diagnostic payload as a ready-to-paste interactive AI brief."""
+    mode = str(report.get("mode", "adopt"))
+    mode_label = (
+        "初回段階導入（adopt）" if mode == "adopt" else "新ルール・差分反映（update）"
+    )
+    lines = [
+        f"# ai-rules ai-mode 診断レポート — {mode_label}",
+        "",
+        "> **重要（読み取り専用ポリシー）**: AI エージェントはファイルを編集せず、以下の事実データをもとにユーザーと対話し、合意した方針に沿ったドラフト（`AGENTS.md` / `SPEC.md` / `.gitignore` 等）と手動実行コマンドだけを提示してください。",
+        "",
+        "```json",
+        json.dumps(report, ensure_ascii=False, indent=2),
+        "```",
+    ]
+    return "\n".join(lines) + "\n"

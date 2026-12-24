@@ -16,7 +16,8 @@ Google Antigravity 等の AI コーディングエージェント向けに、個
 | `templates/SPEC_TEMPLATE.md` | 実装前に壁打ちして埋める仕様・設計合意シートの雛形 | **推奨**（`SPEC.md` にリネーム） |
 | `templates/LESSONS_TEMPLATE.md` | 過去の失敗・盲点を1行で記録し、実装前点検に還流する教訓シートの雛形 | **推奨**（`LESSONS.md` にリネーム） |
 | `tools/sync_rules.py` | 導入（新規/既存）・取得（`pull`）・昇格提案（`propose` / `collect`）・状態確認・一括管理を行う CLI 入口（Python 3.12+ 標準ライブラリのみ） | 本リポジトリ側で実行（`pip install -e .` で `ai-rules` 化可） |
-| `tools/sync_rules_lib/` | `sync_rules.py` の責務別内部モジュール（`models` / `logic` / `fs` / `source` / `init_cmd` / `upgrade_cmd` / `promote_cmd` / `cli_parser` / `cli`） | 本リポジトリ側で管理 |
+| `tools/sync_rules_lib/` | `sync_rules.py` の責務別内部モジュール（`models` / `logic` / `fs` / `source` / `init_cmd` / `upgrade_cmd` / `promote_cmd` / `ai_mode` / `cli_parser` / `cli`） | 本リポジトリ側で管理 |
+| `skills/ai-rules-interactive/` | 既存プロジェクトへの初回導入・新ルール反映を**読み取り専用・対話形式**で進める Antigravity スキル | 本リポジトリ側で管理（`ai-rules setup --install-skill` で配置可） |
 | `pyproject.toml` | 外部依存ゼロのパッケージ定義（`pip install -e .` でどこからでも `ai-rules` コマンドを利用可能） | 本リポジトリ側で管理 |
 | `PROMOTION_INBOX.md` | 子プロジェクトから上がってきた `[汎用]` 教訓の匿名・重複排除済み昇格審査キュー | 本リポジトリ側で管理 |
 | `tests/test_sync_rules.py` | `tools/sync_rules.py` の自動回帰テスト（一時ディレクトリ使用・実環境非汚染） | 本リポジトリ側で実行 |
@@ -135,11 +136,29 @@ pip install -e .
 
 # 親リポジトリのパスを ~/.ai-rules/config.json へ保存（Git管理外・マシンローカル）
 ai-rules setup
+
+# Antigravity の対話スキル（ai-rules-interactive）もグローバル配置する場合（任意）
+ai-rules setup --install-skill
+
 # ※将来の GitHub 連携用リモートURLを控えておく場合:
 # ai-rules setup --remote-url "https://github.com/<user>/ai-rules"
 ```
 - 親リポジトリの解決優先順位: `--source` 引数 ＞ 環境変数 `AI_RULES_HOME` ＞ `~/.ai-rules/config.json` ＞ スクリプト位置の自動検出。
 - `pip install -e .` を使わず `python tools/sync_rules.py ...` のまま実行することも可能です。
+
+### インタラクティブ適用（`ai-mode`：読み取り専用診断＋AI 対話）
+既存プロジェクトへの**初回段階導入（`adopt`）**と、導入済みプロジェクトへの**新ルール・テンプレート・コンフリクト反映（`update`）**の両方を、ファイルを一切書き換えずに AI と対話しながら設計できます。
+
+```powershell
+# 対象プロジェクトで読み取り専用の構造化診断（JSON）を出力（adopt / update を自動判定）
+ai-rules ai-mode .
+ai-rules init . --existing --ai-mode
+ai-rules pull --ai-mode
+
+# Antigravity 以外の AI チャットへそのまま貼る場合は Markdown 形式で出力
+ai-rules ai-mode . --format markdown
+```
+- **Antigravity での利用**: `ai-rules setup --install-skill` 実行後は、ルール未導入の既存プロジェクトを開いた状態でも「`ai-rules` を対話で導入したい」「新ルールを `ai-mode` で確認したい」と伝えるだけで `ai-rules-interactive` スキルが起動し、**ファイルの無断編集を一切行わず**に診断→対話合意→ドラフト＆手動実行コマンド提示まで完了します。
 
 ### 子プロジェクト側からのコマンド（子 ⇄ 親）
 ```powershell

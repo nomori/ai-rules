@@ -11,6 +11,7 @@ registry are never touched. Covers DOMAIN_PYTHON.md requirements:
 
 from __future__ import annotations
 
+import io
 import json
 import os
 from pathlib import Path
@@ -18,6 +19,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -1035,6 +1037,204 @@ class TestBidirectionalPullAndPromotion(unittest.TestCase):
         self.assertIn("Beta固有の汎用教訓", inbox_text)
         self.assertNotIn("private-alpha", inbox_text)
         self.assertNotIn("private-beta", inbox_text)
+
+
+class TestAiModeAndSkillInstall(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp_root = Path(self._tmp.name)
+        self.source = _make_source_repo(self.tmp_root, version="1.2.0")
+        shutil.copytree(REPO_ROOT / "skills", self.source / "skills")
+        self.registry = self.tmp_root / "projects.local.json"
+        self.config_path = self.tmp_root / "home-config" / "config.json"
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_ai_mode_adopt_detects_stack_collisions_gitignore_and_makes_zero_writes(self) -> None:
+        target = self.tmp_root / "legacy-chrome-react"
+        (target / "docs").mkdir(parents=True)
+        (target / "manifest.json").write_text(
+            json.dumps({"manifest_version": 3, "name": "Demo"}), encoding="utf-8"
+        )
+        (target / "package.json").write_text(
+            json.dumps(
+                {
+                    "dependencies": {"react": "^19.0.0"},
+                    "devDependencies": {"webpack": "^5.0.0"},
+                    "scripts": {"build": "webpack", "test": "vitest"},
+                }
+            ),
+            encoding="utf-8",
+        )
+        (target / "CLAUDE.md").write_text("# Existing Claude rules\n", encoding="utf-8")
+        (target / "docs" / "SPEC.md").write_text("# Old spec\n", encoding="utf-8")
+        (target / ".gitignore").write_text("node_modules/\n", encoding="utf-8")
+
+        before_snapshot = sorted(
+            str(p.relative_to(target)) for p in target.rglob("*")
+        )
+
+        # Call via `init <target> --existing --ai-mode` -> must stay strictly read-only
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            code = sync_rules.main(
+                [
+                    "--source",
+                    str(self.source),
+                    "--config",
+                    str(self.config_path),
+                    "init",
+                    str(target),
+                    "--existing",
+                    "--ai-mode",
+                ]
+            )
+        self.assertEqual(code, 0)
+        report = json.loads(buf.getvalue())
+
+        self.assertTrue(report["read_only"])
+        self.assertEqual(report["mode"], "adopt")
+        summary = report["project_summary"]
+        self.assertEqual(summary["detected_domains"], ["chrome"])
+        self.assertTrue(any("React" in note for note in summary["detected_stack_notes"]))
+        self.assertTrue(any("Webpack" in note for note in summary["detected_stack_notes"]))
+        self.assertIn("npm run build", summary["detected_verify_commands"])
+        self.assertIn("npm run test", summary["detected_verify_commands"])
+        self.assertEqual(summary["existing_agent_files"], ["CLAUDE.md"])
+        self.assertIn(".env", summary["gitignore_audit"]["missing_recommended"])
+        self.assertIn("*.incoming", summary["gitignore_audit"]["missing_recommended"])
+        self.assertEqual(len(report["adopt"]["collisions"]), 1)
+        self.assertEqual(
+            report["adopt"]["collisions"][0]["relative_path"], "docs/SPEC.md"
+        )
+        self.assertTrue(
+            any("--allow-existing-collisions" in cmd for cmd in report["adopt"]["recommended_commands"])
+        )
+
+        # Zero files created or modified in target or registry
+        after_snapshot = sorted(
+            str(p.relative_to(target)) for p in target.rglob("*")
+        )
+        self.assertEqual(before_snapshot, after_snapshot)
+        self.assertFalse(self.registry.exists())
+
+    def test_ai_mode_update_reports_diffs_templates_markdown_and_zero_writes(self) -> None:
+        target = self.tmp_root / "managed-py-proj"
+        sync_rules.run_init(
+            source_root=self.source,
+            target=target,
+            domains=["python"],
+            existing_project=False,
+            issue_mode="none",
+            registry_path=self.registry,
+            register=True,
+            dry_run=False,
+        )
+
+        # Local edit + upstream release v1.3.0 with template change
+        (target / "CORE_RULES.md").write_text(
+            (target / "CORE_RULES.md").read_text(encoding="utf-8") + "\n<!-- local -->\n",
+            encoding="utf-8",
+        )
+        (self.source / "VERSION").write_text("1.3.0\n", encoding="utf-8")
+        (self.source / "CORE_RULES.md").write_text(
+            (self.source / "CORE_RULES.md").read_text(encoding="utf-8") + "\n<!-- v1.3.0 -->\n",
+            encoding="utf-8",
+        )
+        (self.source / "templates" / "SPEC_TEMPLATE.md").write_text(
+            (self.source / "templates" / "SPEC_TEMPLATE.md").read_text(encoding="utf-8") + "\n## Extra\n",
+            encoding="utf-8",
+        )
+
+        before_core = (target / "CORE_RULES.md").read_text(encoding="utf-8")
+
+        # Call via `pull <target> --ai-mode` -> JSON report, zero writes
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            code = sync_rules.main(
+                [
+                    "--source",
+                    str(self.source),
+                    "--config",
+                    str(self.config_path),
+                    "pull",
+                    str(target),
+                    "--ai-mode",
+                ]
+            )
+        self.assertEqual(code, 0)
+        report = json.loads(buf.getvalue())
+        self.assertEqual(report["mode"], "update")
+        self.assertEqual(report["update"]["installed_version"], "1.2.0")
+        self.assertEqual(report["update"]["latest_version"], "1.3.0")
+
+        core_entry = next(
+            f for f in report["update"]["synced_files"] if f["filename"] == "CORE_RULES.md"
+        )
+        self.assertEqual(core_entry["state"], "CONFLICT")
+        self.assertIn("<!-- v1.3.0 -->", core_entry["diff"])
+        self.assertTrue(
+            any(t["target_file"] == "SPEC.md" for t in report["update"]["template_updates"])
+        )
+        self.assertEqual((target / "CORE_RULES.md").read_text(encoding="utf-8"), before_core)
+        self.assertFalse((target / "CORE_RULES.md.incoming").exists())
+
+        # Markdown format renders interactive brief
+        md_buf = io.StringIO()
+        with redirect_stdout(md_buf):
+            md_code = sync_rules.main(
+                [
+                    "--source",
+                    str(self.source),
+                    "--config",
+                    str(self.config_path),
+                    "ai-mode",
+                    str(target),
+                    "--format",
+                    "markdown",
+                ]
+            )
+        self.assertEqual(md_code, 0)
+        md_out = md_buf.getvalue()
+        self.assertIn("ai-rules ai-mode 診断レポート", md_out)
+        self.assertIn("読み取り専用ポリシー", md_out)
+
+    def test_setup_install_skill_respects_dry_run_and_writes_skill_file(self) -> None:
+        skill_dir = self.tmp_root / "gemini-skills"
+
+        dry_code = sync_rules.main(
+            [
+                "--config",
+                str(self.config_path),
+                "setup",
+                str(self.source),
+                "--install-skill",
+                "--skill-dir",
+                str(skill_dir),
+                "--dry-run",
+            ]
+        )
+        self.assertEqual(dry_code, 0)
+        self.assertFalse(skill_dir.exists())
+
+        real_code = sync_rules.main(
+            [
+                "--config",
+                str(self.config_path),
+                "setup",
+                str(self.source),
+                "--install-skill",
+                "--skill-dir",
+                str(skill_dir),
+            ]
+        )
+        self.assertEqual(real_code, 0)
+        installed_skill = skill_dir / "ai-rules-interactive" / "SKILL.md"
+        self.assertTrue(installed_skill.is_file())
+        content = installed_skill.read_text(encoding="utf-8")
+        self.assertIn("name: ai-rules-interactive", content)
+        self.assertIn("Read-Only", content)
 
 
 if __name__ == "__main__":

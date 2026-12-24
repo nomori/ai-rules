@@ -21,6 +21,8 @@ LOGGER = logging.getLogger("ai_rules.sync")
 
 ENV_SOURCE_VAR = "AI_RULES_HOME"
 DEFAULT_HOME_CONFIG_PATH = Path.home() / ".ai-rules" / "config.json"
+DEFAULT_SKILL_DEST_DIR = Path.home() / ".gemini" / "config" / "skills"
+INTERACTIVE_SKILL_NAME = "ai-rules-interactive"
 
 
 @dataclass
@@ -117,8 +119,14 @@ def run_setup(
     config_path: Path,
     remote_url: str | None,
     dry_run: bool,
+    install_skill: bool = False,
+    skill_dest_dir: Path = DEFAULT_SKILL_DEST_DIR,
 ) -> list[str]:
-    """Register the parent ai-rules repository path in ~/.ai-rules/config.json."""
+    """Register the parent ai-rules repository path in ~/.ai-rules/config.json.
+
+    When install_skill=True, also installs the interactive Antigravity skill
+    to skill_dest_dir/ai-rules-interactive/SKILL.md.
+    """
     resolved = source_root.expanduser().resolve()
     if not (resolved / "CORE_RULES.md").is_file() or not (resolved / "domains").is_dir():
         raise ValueError(
@@ -144,4 +152,14 @@ def run_setup(
     ]
     if effective_remote:
         actions.append(f"SET_REMOTE_URL {effective_remote}")
+
+    if install_skill:
+        src_skill = resolved / "skills" / INTERACTIVE_SKILL_NAME / "SKILL.md"
+        if not src_skill.is_file():
+            raise ValueError(f"Bundled skill file not found: {src_skill}")
+        dest_skill = skill_dest_dir.expanduser().resolve() / INTERACTIVE_SKILL_NAME / "SKILL.md"
+        if not dry_run:
+            write_utf8_atomic(dest_skill, read_utf8(src_skill))
+        actions.append(f"INSTALL_SKILL {dest_skill}")
+
     return actions
