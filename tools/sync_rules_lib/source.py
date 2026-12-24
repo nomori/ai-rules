@@ -1,0 +1,147 @@
+"""User-home configuration and hybrid parent-source resolution.
+
+Keeps machine-specific paths out of per-project Git repositories by storing
+the parent ai-rules repository path in ~/.ai-rules/config.json (or via the
+AI_RULES_HOME environment variable), while reserving remote_url for future
+GitHub-based sync backends.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import json
+import logging
+import os
+from pathlib import Path
+
+from sync_rules_lib.fs import read_utf8, write_utf8_atomic
+from sync_rules_lib.models import REPO_ROOT
+
+LOGGER = logging.getLogger("ai_rules.sync")
+
+ENV_SOURCE_VAR = "AI_RULES_HOME"
+DEFAULT_HOME_CONFIG_PATH = Path.home() / ".ai-rules" / "config.json"
+
+
+@dataclass
+class UserConfig:
+    """Machine-local configuration stored at ~/.ai-rules/config.json."""
+
+    schema_version: int = 1
+    default_source: str = ""
+    remote_url: str = ""
+
+    @classmethod
+    def from_dict(cls, data: dict[str, object]) -> UserConfig:
+        raw_schema = data.get("schema_version", 1)
+        schema_version = (
+            raw_schema
+            if isinstance(raw_schema, int) and not isinstance(raw_schema, bool)
+            else 1
+        )
+        default_source = str(data.get("default_source", "") or "")
+        remote_url = str(data.get("remote_url", "") or "")
+        return cls(
+            schema_version=schema_version,
+            default_source=default_source,
+            remote_url=remote_url,
+        )
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "schema_version": self.schema_version,
+            "default_source": self.default_source,
+            "remote_url": self.remote_url,
+        }
+
+
+def load_user_config(config_path: Path = DEFAULT_HOME_CONFIG_PATH) -> UserConfig | None:
+    if not config_path.is_file():
+        return None
+    data = json.loads(read_utf8(config_path))
+    if not isinstance(data, dict):
+        raise ValueError(f"Invalid user config format in {config_path}")
+    return UserConfig.from_dict(data)
+
+
+def save_user_config(
+    config_path: Path,
+    config: UserConfig,
+    dry_run: bool,
+) -> None:
+    serialized = json.dumps(config.to_dict(), ensure_ascii=False, indent=2) + "\n"
+    if dry_run:
+        LOGGER.info("[dry-run] write user config %s", config_path)
+        return
+    write_utf8_atomic(config_path, serialized)
+
+
+def resolve_source_root(
+    explicit_source: Path | None,
+    config_path: Path = DEFAULT_HOME_CONFIG_PATH,
+    fallback_repo_root: Path = REPO_ROOT,
+) -> Path:
+    """Resolve the parent ai-rules repository path by precedence.
+
+    Priority:
+      1. Explicit --source CLI option
+      2. AI_RULES_HOME environment variable
+      3. default_source in ~/.ai-rules/config.json
+      4. Auto-detected repository root (fallback_repo_root)
+    """
+    if explicit_source is not None:
+        return explicit_source.expanduser().resolve()
+
+    env_val = os.environ.get(ENV_SOURCE_VAR, "").strip()
+    if env_val:
+        return Path(env_val).expanduser().resolve()
+
+    config = load_user_config(config_path)
+    if config is not None and config.default_source.strip():
+        return Path(config.default_source).expanduser().resolve()
+
+    return fallback_repo_root.resolve()
+
+
+def resolve_registry_path(
+    explicit_registry: Path | None,
+    source_root: Path,
+) -> Path:
+    if explicit_registry is not None:
+        return explicit_registry.expanduser().resolve()
+    return source_root / "tools" / "projects.local.json"
+
+
+def run_setup(
+    source_root: Path,
+    config_path: Path,
+    remote_url: str | None,
+    dry_run: bool,
+) -> list[str]:
+    """Register the parent ai-rules repository path in ~/.ai-rules/config.json."""
+    resolved = source_root.expanduser().resolve()
+    if not (resolved / "CORE_RULES.md").is_file() or not (resolved / "domains").is_dir():
+        raise ValueError(
+            f"Not a valid ai-rules parent repository (CORE_RULES.md or domains/ missing): {resolved}"
+        )
+
+    existing = load_user_config(config_path)
+    effective_remote = (
+        remote_url.strip()
+        if remote_url is not None
+        else (existing.remote_url if existing is not None else "")
+    )
+    config = UserConfig(
+        schema_version=1,
+        default_source=str(resolved),
+        remote_url=effective_remote,
+    )
+    save_user_config(config_path, config, dry_run=dry_run)
+
+    actions = [
+        f"SET_SOURCE {resolved}",
+        f"WRITE_CONFIG {config_path}",
+    ]
+    if effective_remote:
+        actions.append(f"SET_REMOTE_URL {effective_remote}")
+    return actions

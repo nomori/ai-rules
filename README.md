@@ -15,7 +15,10 @@ Google Antigravity 等の AI コーディングエージェント向けに、個
 | `templates/AGENTS_TEMPLATE.md` | AIエージェントが自動読み込みする薄い入口ファイル（規約・教訓の参照先を集約） | **推奨**（`AGENTS.md` にリネーム） |
 | `templates/SPEC_TEMPLATE.md` | 実装前に壁打ちして埋める仕様・設計合意シートの雛形 | **推奨**（`SPEC.md` にリネーム） |
 | `templates/LESSONS_TEMPLATE.md` | 過去の失敗・盲点を1行で記録し、実装前点検に還流する教訓シートの雛形 | **推奨**（`LESSONS.md` にリネーム） |
-| `tools/sync_rules.py` | 導入（新規/既存）・状態確認・安全なバージョンアップ・一括管理を行う CLI（Python 3.12+ 標準ライブラリのみ） | 本リポジトリ側で実行 |
+| `tools/sync_rules.py` | 導入（新規/既存）・取得（`pull`）・昇格提案（`propose` / `collect`）・状態確認・一括管理を行う CLI 入口（Python 3.12+ 標準ライブラリのみ） | 本リポジトリ側で実行（`pip install -e .` で `ai-rules` 化可） |
+| `tools/sync_rules_lib/` | `sync_rules.py` の責務別内部モジュール（`models` / `logic` / `fs` / `source` / `init_cmd` / `upgrade_cmd` / `promote_cmd` / `cli_parser` / `cli`） | 本リポジトリ側で管理 |
+| `pyproject.toml` | 外部依存ゼロのパッケージ定義（`pip install -e .` でどこからでも `ai-rules` コマンドを利用可能） | 本リポジトリ側で管理 |
+| `PROMOTION_INBOX.md` | 子プロジェクトから上がってきた `[汎用]` 教訓の匿名・重複排除済み昇格審査キュー | 本リポジトリ側で管理 |
 | `tests/test_sync_rules.py` | `tools/sync_rules.py` の自動回帰テスト（一時ディレクトリ使用・実環境非汚染） | 本リポジトリ側で実行 |
 | `VERSION` / `CHANGELOG.md` | `ai-rules` 本体のバージョン定義と変更履歴 | 本リポジトリ側で管理 |
 
@@ -31,19 +34,20 @@ Google Antigravity 等の AI コーディングエージェント向けに、個
      ```powershell
      python tools/sync_rules.py init "C:\project\my-tool" --domain chrome --domain python --issue-mode enabled
      ```
-   - 手動コピーする場合:
-     ```bash
-     cp /path/to/ai-rules/CORE_RULES.md ./
-     cp /path/to/ai-rules/domains/DOMAIN_CHROME_EXT.md ./
-     cp /path/to/ai-rules/templates/AGENTS_TEMPLATE.md ./AGENTS.md
-     cp /path/to/ai-rules/templates/SPEC_TEMPLATE.md ./SPEC.md
-     cp /path/to/ai-rules/templates/LESSONS_TEMPLATE.md ./LESSONS.md
+   - 手動コピーする場合（PowerShell 例／bash 環境では `cp` で同様に配置）:
+     ```powershell
+     Copy-Item "C:\path\to\ai-rules\CORE_RULES.md" .\
+     Copy-Item "C:\path\to\ai-rules\domains\DOMAIN_CHROME_EXT.md" .\
+     Copy-Item "C:\path\to\ai-rules\templates\AGENTS_TEMPLATE.md" .\AGENTS.md
+     Copy-Item "C:\path\to\ai-rules\templates\SPEC_TEMPLATE.md" .\SPEC.md
+     Copy-Item "C:\path\to\ai-rules\templates\LESSONS_TEMPLATE.md" .\LESSONS.md
      ```
+     - 手動コピーした案件を後から `sync_rules.py` 管理下へ取り込む場合は、`python tools/sync_rules.py init "<案件パス>" --domain chrome --allow-existing-collisions` を実行すると、未改変の共通規約を管理対象として登録できます（固有ファイルは上書きされません）。
    - `sync_rules.py init` は `AGENTS.md` の `DOMAIN_*.md` 行を自動置換し、管理メタ `.ai-rules.json` の生成とローカル登録（`tools/projects.local.json`・`.gitignore` 済み）まで行います。
    - 複合構成（例: Chrome拡張＋Pythonブリッジ）の場合は、連携プロトコルを `SPEC.md` に記載します。
 
 2. **`.gitignore` と初期設定を確認する**
-   - `.env`、ローカル出力データ（CSV・SQLite・ログ等）、キャッシュ、依存ディレクトリ（`node_modules/` / `.venv/` 等）を最初に `.gitignore` へ登録します。
+   - `.env`、ローカル出力データ（CSV・SQLite・ログ等）、キャッシュ、依存ディレクトリ（`node_modules/` / `.venv/` 等）、ルール更新時の一時ファイル（`*.incoming` / `*.bak`）を最初に `.gitignore` へ登録します。
    - `SPEC.md` で「GitHub Issue 運用（なし / あり）」を選択しておきます。
 
 3. **Antigravity への初回プロンプトを投げる**
@@ -104,7 +108,7 @@ Google Antigravity 等の AI コーディングエージェント向けに、個
 チャットで機能追加を依頼するとき、毎回長文を貼る代わりに以下の1行を添えるだけで `CORE_RULES.md`・`SPEC.md`・`LESSONS.md` の3ファイルが連動しやすくなります。
 
 ```text
-CORE_RULES.md の Testing & Regression Protection と SPEC.md の Pre-Implementation Regression Check に従い、まずはコードを書かずに点検結果だけ報告してください。
+CORE_RULES.md の Testing & Regression Protection と SPEC.md の Pre-Implementation Regression Check（Phase 1）に従い、まずはコードを書かずに点検結果だけ報告してください。
 ```
 
 ## 振り返り・代謝プロンプト（構造整理 ＆ `ai-rules` 還流）
@@ -120,34 +124,83 @@ CORE_RULES.md の自己改善プロセスに従い、プロジェクト全体の
 に分けて、まだファイルは編集せず優先度付きで提案だけ報告してください。
 ```
 
-## 適用済みプロジェクトの状態確認・バージョンアップ（`sync_rules.py`）
+## 適用済みプロジェクトの状態確認・バージョンアップ・双方向還流（`ai-rules` / `sync_rules.py`）
 
-`ai-rules` 本体を更新したあと、適用済みプロジェクトへ安全にバージョンアップを反映できます。
+親リポジトリからの一括配信（親→子）だけでなく、**子プロジェクト側からの最新規約取得（`pull`）**および**子→親への `[汎用]` 教訓の昇格提案（`propose` / `collect`）**の両方向に対応しています。
 
-### 主なコマンド
+### 事前セットアップ（初回1回・どこからでも `ai-rules` を叩く）
+```powershell
+# 親リポジトリ直下で実行（外部依存ゼロ）
+pip install -e .
+
+# 親リポジトリのパスを ~/.ai-rules/config.json へ保存（Git管理外・マシンローカル）
+ai-rules setup
+# ※将来の GitHub 連携用リモートURLを控えておく場合:
+# ai-rules setup --remote-url "https://github.com/<user>/ai-rules"
+```
+- 親リポジトリの解決優先順位: `--source` 引数 ＞ 環境変数 `AI_RULES_HOME` ＞ `~/.ai-rules/config.json` ＞ スクリプト位置の自動検出。
+- `pip install -e .` を使わず `python tools/sync_rules.py ...` のまま実行することも可能です。
+
+### 子プロジェクト側からのコマンド（子 ⇄ 親）
+```powershell
+# 子プロジェクトのルートで親の最新規約を安全に取得（--dry-run --diff で事前確認）
+ai-rules pull --dry-run --diff
+ai-rules pull
+
+# 子の LESSONS.md から [汎用] 教訓を抽出し、親の PROMOTION_INBOX.md へ匿名で昇格提案
+ai-rules propose --dry-run
+ai-rules propose
+
+# LESSONS.md を経由せず手動で匿名提案を1行送る場合
+ai-rules propose --note "[汎用][運用] 変更内容 -> 起きた問題 -> 次回の確認観点"
+```
+- `propose` / `collect` は**プロジェクト名やローカルパスを一切記録しない匿名フォーマット**で `PROMOTION_INBOX.md` へ追記し、本文ハッシュ ID（`[id:...]`）で `Pending` / `Resolved` 双方と重複排除（完全冪等）します。
+- 子プロジェクトの `LESSONS.md` は `project-owned` のため、提案・収集で自動書き換えしません。
+
+### 親リポジトリ側のコマンド（一括管理・一括収集・昇格審査）
 ```powershell
 # 登録済みプロジェクト一覧を確認
-python tools/sync_rules.py list
+ai-rules list
 
-# 全プロジェクトの適用バージョン・差分・ローカル改変有無を一括確認
-python tools/sync_rules.py status --all
+# 全プロジェクトの適用バージョン・差分・ローカル改変有無・テンプレート更新通知を一括確認
+ai-rules status --all
+
+# 全登録済み子プロジェクトの LESSONS.md から [汎用] 教訓を一括収集して PROMOTION_INBOX.md へ集約
+ai-rules collect --all --dry-run
+ai-rules collect --all
 
 # 事前確認（--dry-run --diff）してから一括バージョンアップ
-python tools/sync_rules.py upgrade --all --dry-run --diff
-python tools/sync_rules.py upgrade --all
+ai-rules upgrade --all --dry-run --diff
+ai-rules upgrade --all
 
 # 単一プロジェクト指定・ローカル改変があるファイルは .incoming として書き出して安全マージ
-python tools/sync_rules.py upgrade "C:\project\my-tool" --write-incoming --diff
+ai-rules upgrade "C:\project\my-tool" --write-incoming --diff
 
-# 登録解除（移動・削除した案件を一覧から外す）
-python tools/sync_rules.py unregister "C:\project\old-tool"
+# ローカル改変を .bak バックアップ付きで最新規約へ強制上書き（固有ファイルは対象外）
+ai-rules upgrade "C:\project\my-tool" --force
+
+# 既存管理済み案件の登録 / 移動・削除した案件の登録解除
+ai-rules register "C:\project\moved-tool"
+ai-rules unregister "C:\project\old-tool"
+```
+
+### 親リポジトリでの昇格審査プロンプト（`PROMOTION_INBOX.md` → 全体規約）
+子から提案が集まったら、親リポジトリで AI に以下を投げて審査・統合し、承認後に `VERSION` / `CHANGELOG.md` を更新して `ai-rules upgrade --all`（または子側 `ai-rules pull`）で全案件へ還流します。
+
+```text
+PROMOTION_INBOX.md の「未審査（Pending）」項目を審査してください。
+まだ規約ファイルは編集せず、各項目について以下を報告してください。
+1) 汎用性（全案件共通 CORE_RULES.md / ドメイン別 DOMAIN_*.md / templates/ のどこが適切か、あるいは却下すべきか）
+2) 機密情報や案件固有語彙の混入有無と、一般化した文案
+3) 既存規約との重複・統合・引き算（削れる既存ルールがないか）
+承認後に規約へ反映し、処理した項目を PROMOTION_INBOX.md の「処理済み（Resolved）」へ移動してください。
 ```
 
 ### 安全仕様（2層分離とバージョン管理）
 - **適用優先順位**: **案件固有（`AGENTS.md` / `SPEC.md`） ＞ ドメイン規約（`DOMAIN_*.md`） ＞ 全体共通（`CORE_RULES.md`）**。案件ごとの例外や公開範囲変更は共通ファイルを直接編集せず、`AGENTS.md` / `SPEC.md` に書いて上書きします。
-- **バージョン一元管理**: 各 `.md` 本文にはバージョン番号を持たせず、`.ai-rules.json`（バージョン＋各ファイルのハッシュ）で管理します。
-- **同期対象（`CORE_RULES.md` / `DOMAIN_*.md`）**: `.ai-rules.json` のハッシュと照合し、案件側で未改変なら自動更新。ローカル改変がある場合は無断上書きせず停止します（`--write-incoming` で `.incoming` 出力、`--force` 時のみ `.bak` バックアップ付き上書き）。
-- **案件固有（`SPEC.md` / `LESSONS.md` / `AGENTS.md`）**: `--force` を含め**絶対上書きしません**。雛形側に更新がある場合のみ通知します。
+- **バージョン一元管理**: 各 `.md` 本文にはバージョン番号を持たせず、`.ai-rules.json`（バージョン＋各ファイルのハッシュ）で管理します。`.ai-rules.json` にマシン固有の絶対パスは保存しないため、そのまま Git 管理してもローカル環境パスは露出しません。
+- **同期対象（`CORE_RULES.md` / `DOMAIN_*.md`）**: `.ai-rules.json` のハッシュと照合し、案件側で未改変なら自動更新。ローカル改変がある場合は無断上書きせず停止します（`--write-incoming` で `.incoming` 出力、`--force` 時のみ `.bak` バックアップ付き上書き）。生成された `*.incoming` / `*.bak` はマージ・確認後に削除し、誤コミット防止のため `.gitignore` へも登録してください。
+- **案件固有（`SPEC.md` / `LESSONS.md` / `AGENTS.md`）**: `--force` を含め**絶対上書きしません**。雛形側に更新がある場合のみ通知します（`upgrade` 本実行時に確認済みとして基準ハッシュを更新するため、見落とし防止に事前 `status` または `--dry-run` の実行を推奨）。
 - **登録一覧の保護**: 一括管理用の `tools/projects.local.json` は `.gitignore` 済みのため、マシン固有パスは Git に入りません。
 
 ### ツール検証コマンド

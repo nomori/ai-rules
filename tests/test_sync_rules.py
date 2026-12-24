@@ -12,11 +12,13 @@ registry are never touched. Covers DOMAIN_PYTHON.md requirements:
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "tools"))
@@ -75,6 +77,99 @@ class TestPureLogic(unittest.TestCase):
         self.assertIn("`DOMAIN_PYTHON.md`", rendered)
         self.assertNotIn("`DOMAIN_*.md`", rendered)
         self.assertIn("既存プロジェクト導入時の例外", rendered)
+
+    def test_render_spec_template_substitutes_domains_and_issue_mode(self) -> None:
+        tpl = (
+            "- **適用ドメイン規約**: placeholder\n"
+            "- **GitHub Issue 運用**: なし / あり\n"
+        )
+        rendered_multi = sync_rules.render_spec_template(
+            tpl, ["DOMAIN_CHROME_EXT.md", "DOMAIN_PYTHON.md"], issue_mode="enabled"
+        )
+        self.assertIn(
+            "- **適用ドメイン規約**: `DOMAIN_CHROME_EXT.md` / `DOMAIN_PYTHON.md`",
+            rendered_multi,
+        )
+        self.assertIn("- **GitHub Issue 運用**: あり", rendered_multi)
+
+        rendered_none = sync_rules.render_spec_template(tpl, [], issue_mode="none")
+        self.assertIn("なし（汎用 `CORE_RULES.md` のみ）", rendered_none)
+        self.assertIn("- **GitHub Issue 運用**: なし", rendered_none)
+
+    def test_lessons_template_starts_without_active_entries(self) -> None:
+        lessons_tpl = (REPO_ROOT / "templates" / "LESSONS_TEMPLATE.md").read_text(
+            encoding="utf-8"
+        )
+        in_comment = False
+        active_bullets: list[str] = []
+        for raw_line in lessons_tpl.splitlines():
+            line = raw_line.strip()
+            if "<!--" in line and "-->" not in line:
+                in_comment = True
+                continue
+            if in_comment:
+                if "-->" in line:
+                    in_comment = False
+                continue
+            if line.startswith("- "):
+                active_bullets.append(line)
+        self.assertEqual(active_bullets, [])
+
+    def test_project_meta_roundtrip_and_strips_legacy_source_repo(self) -> None:
+        raw: dict[str, object] = {
+            "schema_version": 1,
+            "rules_version": "1.0.1",
+            "source_repo": r"C:\Users\local\ai-rules",
+            "domains": ["DOMAIN_PYTHON.md"],
+            "existing_project_adoption": True,
+            "installed_at": "2026-12-25T00:00:00+00:00",
+            "updated_at": "2026-12-25T01:00:00+00:00",
+            "files": {"CORE_RULES.md": "abc123"},
+            "template_hashes": {"SPEC.md": "def456"},
+            "known_subdir_collisions": ["docs/SPEC.md"],
+        }
+        meta = sync_rules.ProjectMeta.from_dict(raw)
+        self.assertEqual(meta.rules_version, "1.0.1")
+        self.assertEqual(meta.domains, ("DOMAIN_PYTHON.md",))
+        self.assertTrue(meta.existing_project_adoption)
+        self.assertEqual(meta.known_subdir_collisions, ("docs/SPEC.md",))
+
+        serialized = meta.to_dict()
+        self.assertNotIn("source_repo", serialized)
+        self.assertEqual(serialized["domains"], ["DOMAIN_PYTHON.md"])
+        self.assertEqual(serialized["files"], {"CORE_RULES.md": "abc123"})
+
+    def test_extract_universal_lessons_skips_comments_and_non_universal(self) -> None:
+        sample = "\n".join(
+            [
+                "# LESSONS.md",
+                "<!--",
+                "- [汎用][テスト] コメント内の例は抽出しない",
+                "-->",
+                "- [仕様] 案件固有の教訓は抽出しない",
+                "- [汎用][テスト] 境界値テスト -> 漏れ -> 1ケース固定",
+                "<!-- - [汎用] 1行コメントも除外 -->",
+                "- [汎用][運用]   余分な  空白   の正規化",
+            ]
+        )
+        extracted = sync_rules.extract_universal_lessons(sample)
+        self.assertEqual(
+            extracted,
+            [
+                "[汎用][テスト] 境界値テスト -> 漏れ -> 1ケース固定",
+                "[汎用][運用] 余分な 空白 の正規化",
+            ],
+        )
+
+    def test_insert_pending_entries_preserves_resolved_section(self) -> None:
+        initial = sync_rules.render_initial_inbox()
+        entry = sync_rules.format_inbox_entry("abcdef012345", "[汎用] test lesson", "2026-12-25")
+        updated = sync_rules.insert_pending_entries(initial, [entry])
+        self.assertLess(
+            updated.index("[id:abcdef012345]"),
+            updated.index("## 処理済み（Resolved）"),
+        )
+        self.assertIn("abcdef012345", sync_rules.parse_inbox_ids(updated))
 
 
 class TestInitAndUpgradeWorkflows(unittest.TestCase):
@@ -447,6 +542,499 @@ class TestInitAndUpgradeWorkflows(unittest.TestCase):
             ]
         )
         self.assertEqual(status_exit, 0)
+
+    def test_init_meta_omits_source_repo_and_preserves_existing_flag(self) -> None:
+        target = self.tmp_root / "meta-proj"
+        target.mkdir()
+        _, blocked = sync_rules.run_init(
+            source_root=self.source,
+            target=target,
+            domains=["python"],
+            existing_project=True,
+            issue_mode="none",
+            registry_path=self.registry,
+            register=True,
+            dry_run=False,
+        )
+        self.assertFalse(blocked)
+
+        meta = json.loads((target / ".ai-rules.json").read_text(encoding="utf-8"))
+        self.assertNotIn("source_repo", meta)
+        self.assertTrue(meta["existing_project_adoption"])
+
+        # Re-running init to add a domain without --existing must keep existing_project_adoption=True
+        _, blocked_rerun = sync_rules.run_init(
+            source_root=self.source,
+            target=target,
+            domains=["web"],
+            existing_project=False,
+            issue_mode="none",
+            registry_path=self.registry,
+            register=True,
+            dry_run=False,
+        )
+        self.assertFalse(blocked_rerun)
+        meta_after = json.loads((target / ".ai-rules.json").read_text(encoding="utf-8"))
+        self.assertTrue(meta_after["existing_project_adoption"])
+        self.assertNotIn("source_repo", meta_after)
+
+        # Legacy source_repo in an older .ai-rules.json is stripped on next upgrade
+        meta_after["source_repo"] = r"C:\Users\example\ai-rules"
+        (target / ".ai-rules.json").write_text(
+            json.dumps(meta_after, indent=2) + "\n", encoding="utf-8"
+        )
+        (self.source / "VERSION").write_text("1.0.1\n", encoding="utf-8")
+        _, had_conflict = sync_rules.run_upgrade(
+            source_root=self.source,
+            target=target,
+            dry_run=False,
+            write_incoming=False,
+            force=False,
+            show_diff=False,
+        )
+        self.assertFalse(had_conflict)
+        meta_upgraded = json.loads((target / ".ai-rules.json").read_text(encoding="utf-8"))
+        self.assertNotIn("source_repo", meta_upgraded)
+
+    def test_init_prunes_resolved_subdir_collisions_from_meta(self) -> None:
+        target = self.tmp_root / "prune-subdir-proj"
+        (target / "docs").mkdir(parents=True)
+        old_spec = target / "docs" / "SPEC.md"
+        old_spec.write_text("# Old\n", encoding="utf-8")
+
+        _, blocked = sync_rules.run_init(
+            source_root=self.source,
+            target=target,
+            domains=["python"],
+            existing_project=True,
+            issue_mode="none",
+            registry_path=self.registry,
+            register=False,
+            dry_run=False,
+            allow_existing_collisions=True,
+        )
+        self.assertFalse(blocked)
+        meta_before = json.loads((target / ".ai-rules.json").read_text(encoding="utf-8"))
+        self.assertEqual(meta_before["known_subdir_collisions"], ["docs/SPEC.md"])
+
+        # After consolidating/removing docs/SPEC.md, re-running init clears stale entry
+        old_spec.unlink()
+        _, blocked_after = sync_rules.run_init(
+            source_root=self.source,
+            target=target,
+            domains=["python"],
+            existing_project=True,
+            issue_mode="none",
+            registry_path=self.registry,
+            register=False,
+            dry_run=False,
+        )
+        self.assertFalse(blocked_after)
+        meta_after = json.loads((target / ".ai-rules.json").read_text(encoding="utf-8"))
+        self.assertEqual(meta_after["known_subdir_collisions"], [])
+
+    def test_upgrade_handles_missing_upstream_rule_without_breaking_bulk_all(self) -> None:
+        proj_broken = self.tmp_root / "a-broken-upstream"
+        proj_ok = self.tmp_root / "z-healthy"
+        for proj in (proj_broken, proj_ok):
+            sync_rules.run_init(
+                source_root=self.source,
+                target=proj,
+                domains=["python"],
+                existing_project=False,
+                issue_mode="none",
+                registry_path=self.registry,
+                register=True,
+                dry_run=False,
+            )
+
+        # Simulate a defunct domain name remaining in proj_broken's metadata
+        meta_path = proj_broken / ".ai-rules.json"
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        meta["domains"].append("DOMAIN_OBSOLETE.md")
+        meta_path.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+
+        # Release v1.1.0 upstream
+        (self.source / "VERSION").write_text("1.1.0\n", encoding="utf-8")
+        (self.source / "CORE_RULES.md").write_text(
+            (self.source / "CORE_RULES.md").read_text(encoding="utf-8") + "\n<!-- v1.1.0 -->\n",
+            encoding="utf-8",
+        )
+
+        # upgrade --all must NOT crash on proj_broken and MUST still upgrade proj_ok
+        exit_code = sync_rules.main(
+            [
+                "--source",
+                str(self.source),
+                "--registry",
+                str(self.registry),
+                "upgrade",
+                "--all",
+            ]
+        )
+        self.assertEqual(exit_code, 1)
+        self.assertIn("<!-- v1.1.0 -->", (proj_ok / "CORE_RULES.md").read_text(encoding="utf-8"))
+
+        # Even --force must safely skip a missing upstream file instead of crashing
+        actions, had_conflict = sync_rules.run_upgrade(
+            source_root=self.source,
+            target=proj_broken,
+            dry_run=False,
+            write_incoming=False,
+            force=True,
+            show_diff=False,
+        )
+        self.assertTrue(had_conflict)
+        self.assertTrue(any("SKIP_CONFLICT DOMAIN_OBSOLETE.md" in a for a in actions))
+
+    def test_bulk_all_isolates_non_utf8_file_and_accepts_utf8_bom(self) -> None:
+        proj_sjis = self.tmp_root / "a-sjis-proj"
+        proj_bom = self.tmp_root / "m-bom-proj"
+        proj_ok = self.tmp_root / "z-ok-proj"
+
+        for proj in (proj_sjis, proj_bom, proj_ok):
+            sync_rules.run_init(
+                source_root=self.source,
+                target=proj,
+                domains=["python"],
+                existing_project=False,
+                issue_mode="none",
+                registry_path=self.registry,
+                register=True,
+                dry_run=False,
+            )
+
+        # Write non-UTF-8 bytes (Shift_JIS) to proj_sjis/CORE_RULES.md
+        (proj_sjis / "CORE_RULES.md").write_bytes("日本語シフトJIS\n".encode("cp932"))
+
+        # Add UTF-8 BOM to proj_bom's CORE_RULES.md and .ai-rules.json
+        for fname in ("CORE_RULES.md", ".ai-rules.json"):
+            p = proj_bom / fname
+            p.write_bytes(b"\xef\xbb\xbf" + p.read_bytes())
+
+        # status --all reports error for proj_sjis but succeeds cleanly for proj_bom & proj_ok
+        bom_report = sync_rules.inspect_project(self.source, proj_bom)
+        self.assertIsNone(bom_report.error)
+        self.assertEqual(bom_report.synced_files[0].state, "UP_TO_DATE")
+
+        sjis_report = sync_rules.inspect_project(self.source, proj_sjis)
+        self.assertIsNotNone(sjis_report.error)
+        self.assertIn("READ_ERROR", sjis_report.error or "")
+
+        # Bump upstream and run upgrade --all: proj_bom and proj_ok must still upgrade
+        (self.source / "VERSION").write_text("1.2.0\n", encoding="utf-8")
+        (self.source / "CORE_RULES.md").write_text(
+            (self.source / "CORE_RULES.md").read_text(encoding="utf-8") + "\n<!-- v1.2.0 -->\n",
+            encoding="utf-8",
+        )
+        exit_code = sync_rules.main(
+            [
+                "--source",
+                str(self.source),
+                "--registry",
+                str(self.registry),
+                "upgrade",
+                "--all",
+            ]
+        )
+        self.assertEqual(exit_code, 1)
+        self.assertIn("<!-- v1.2.0 -->", (proj_bom / "CORE_RULES.md").read_text(encoding="utf-8"))
+        self.assertIn("<!-- v1.2.0 -->", (proj_ok / "CORE_RULES.md").read_text(encoding="utf-8"))
+
+    def test_case_mismatched_root_file_consistent_across_init_status_and_upgrade(self) -> None:
+        target = self.tmp_root / "case-proj"
+        target.mkdir()
+        lowercase_path = target / "core_rules.md"
+        legacy_text = "# Lowercase legacy core rules\n"
+        lowercase_path.write_text(legacy_text, encoding="utf-8")
+
+        actions, blocked = sync_rules.run_init(
+            source_root=self.source,
+            target=target,
+            domains=["python"],
+            existing_project=True,
+            issue_mode="none",
+            registry_path=self.registry,
+            register=False,
+            dry_run=False,
+            allow_existing_collisions=True,
+            write_incoming=True,
+        )
+        self.assertFalse(blocked)
+        self.assertTrue(any("SKIP_EXISTING core_rules.md" in a for a in actions))
+        self.assertTrue((target / "CORE_RULES.md.incoming").is_file())
+        meta = json.loads((target / ".ai-rules.json").read_text(encoding="utf-8"))
+        self.assertNotIn("CORE_RULES.md", meta["files"])
+
+        # status MUST classify case-mismatched root file as CONFLICT (never MISSING or UP_TO_DATE)
+        report = sync_rules.inspect_project(self.source, target)
+        core_status = next(s for s in report.synced_files if s.filename == "CORE_RULES.md")
+        self.assertEqual(core_status.state, "CONFLICT")
+        self.assertIn("case mismatch", core_status.detail)
+
+        # Default upgrade MUST skip without overwriting or duplicating
+        upgrade_actions, had_conflict = sync_rules.run_upgrade(
+            source_root=self.source,
+            target=target,
+            dry_run=False,
+            write_incoming=False,
+            force=False,
+            show_diff=False,
+        )
+        self.assertTrue(had_conflict)
+        self.assertTrue(any("SKIP_CONFLICT CORE_RULES.md" in a for a in upgrade_actions))
+        self.assertEqual(lowercase_path.read_text(encoding="utf-8"), legacy_text)
+
+        # --force backs up legacy content and normalizes filename casing to CORE_RULES.md
+        _, force_conflict = sync_rules.run_upgrade(
+            source_root=self.source,
+            target=target,
+            dry_run=False,
+            write_incoming=False,
+            force=True,
+            show_diff=False,
+        )
+        self.assertFalse(force_conflict)
+        self.assertEqual((target / "CORE_RULES.md.bak").read_text(encoding="utf-8"), legacy_text)
+        root_names = [p.name for p in target.iterdir() if p.is_file()]
+        self.assertIn("CORE_RULES.md", root_names)
+        self.assertNotIn("core_rules.md", root_names)
+
+
+class TestBidirectionalPullAndPromotion(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp_root = Path(self._tmp.name)
+        self.source = _make_source_repo(self.tmp_root, version="1.1.0")
+        self.registry = self.tmp_root / "projects.local.json"
+        self.config_path = self.tmp_root / "home-config" / "config.json"
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_setup_and_source_resolution_precedence(self) -> None:
+        # Dry-run writes nothing
+        dry_code = sync_rules.main(
+            [
+                "--config",
+                str(self.config_path),
+                "setup",
+                str(self.source),
+                "--remote-url",
+                "https://github.com/example/ai-rules",
+                "--dry-run",
+            ]
+        )
+        self.assertEqual(dry_code, 0)
+        self.assertFalse(self.config_path.exists())
+
+        # Real setup persists config
+        code = sync_rules.main(
+            [
+                "--config",
+                str(self.config_path),
+                "setup",
+                str(self.source),
+                "--remote-url",
+                "https://github.com/example/ai-rules",
+            ]
+        )
+        self.assertEqual(code, 0)
+        cfg = sync_rules.load_user_config(self.config_path)
+        self.assertIsNotNone(cfg)
+        assert cfg is not None
+        self.assertEqual(Path(cfg.default_source), self.source.resolve())
+        self.assertEqual(cfg.remote_url, "https://github.com/example/ai-rules")
+
+        # Precedence: explicit > AI_RULES_HOME > config.json
+        alt_env = self.tmp_root / "env-src"
+        alt_cli = self.tmp_root / "cli-src"
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop(sync_rules.ENV_SOURCE_VAR, None)
+            self.assertEqual(
+                sync_rules.resolve_source_root(None, config_path=self.config_path),
+                self.source.resolve(),
+            )
+            os.environ[sync_rules.ENV_SOURCE_VAR] = str(alt_env)
+            self.assertEqual(
+                sync_rules.resolve_source_root(None, config_path=self.config_path),
+                alt_env.resolve(),
+            )
+            self.assertEqual(
+                sync_rules.resolve_source_root(alt_cli, config_path=self.config_path),
+                alt_cli.resolve(),
+            )
+
+        # Rejects non-parent directory
+        not_parent = self.tmp_root / "empty-dir"
+        not_parent.mkdir()
+        bad_code = sync_rules.main(
+            ["--config", str(self.config_path), "setup", str(not_parent)]
+        )
+        self.assertEqual(bad_code, 1)
+
+    def test_pull_from_child_uses_home_config_and_updates_safely(self) -> None:
+        sync_rules.run_setup(self.source, self.config_path, remote_url=None, dry_run=False)
+        child = self.tmp_root / "secret-child-app"
+        sync_rules.run_init(
+            source_root=self.source,
+            target=child,
+            domains=["python"],
+            existing_project=False,
+            issue_mode="none",
+            registry_path=self.registry,
+            register=False,
+            dry_run=False,
+        )
+
+        # Upstream releases v1.2.0
+        (self.source / "VERSION").write_text("1.2.0\n", encoding="utf-8")
+        (self.source / "CORE_RULES.md").write_text(
+            (self.source / "CORE_RULES.md").read_text(encoding="utf-8") + "\n<!-- v1.2.0 -->\n",
+            encoding="utf-8",
+        )
+
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop(sync_rules.ENV_SOURCE_VAR, None)
+            # Dry-run pull makes zero changes
+            dry_exit = sync_rules.main(
+                [
+                    "--config",
+                    str(self.config_path),
+                    "--registry",
+                    str(self.registry),
+                    "pull",
+                    str(child),
+                    "--dry-run",
+                ]
+            )
+            self.assertEqual(dry_exit, 0)
+            self.assertNotIn("<!-- v1.2.0 -->", (child / "CORE_RULES.md").read_text(encoding="utf-8"))
+
+            # Real pull updates child and registers when --register is set
+            pull_exit = sync_rules.main(
+                [
+                    "--config",
+                    str(self.config_path),
+                    "--registry",
+                    str(self.registry),
+                    "pull",
+                    str(child),
+                    "--register",
+                ]
+            )
+            self.assertEqual(pull_exit, 0)
+
+        self.assertIn("<!-- v1.2.0 -->", (child / "CORE_RULES.md").read_text(encoding="utf-8"))
+        self.assertIn(str(child.resolve()), sync_rules.load_registry(self.registry))
+
+    def test_propose_is_anonymous_idempotent_and_preserves_child_lessons(self) -> None:
+        child = self.tmp_root / "confidential-client-proj"
+        child.mkdir()
+        lessons_body = (
+            "# LESSONS.md\n"
+            "- [仕様] 案件固有メモ\n"
+            "- [汎用][テスト] UTF-8 BOM付き既存ファイル -> ハッシュ不一致 -> utf-8-sigで読む\n"
+        )
+        (child / "LESSONS.md").write_text(lessons_body, encoding="utf-8")
+
+        # Dry-run writes no inbox
+        dry_actions, dry_err = sync_rules.run_propose(
+            source_root=self.source, target=child, manual_notes=(), dry_run=True
+        )
+        self.assertFalse(dry_err)
+        self.assertTrue(any(a.startswith("ADD_PROPOSAL") for a in dry_actions))
+        self.assertFalse((self.source / sync_rules.INBOX_FILENAME).exists())
+
+        # First real propose writes anonymous entry to PROMOTION_INBOX.md
+        actions, err = sync_rules.run_propose(
+            source_root=self.source, target=child, manual_notes=(), dry_run=False
+        )
+        self.assertFalse(err)
+        self.assertTrue(any(a.startswith("UPDATE_INBOX") for a in actions))
+
+        inbox_path = self.source / sync_rules.INBOX_FILENAME
+        inbox_text = inbox_path.read_text(encoding="utf-8")
+        self.assertIn("UTF-8 BOM付き既存ファイル", inbox_text)
+        # Strictly anonymous: child directory name and path must NEVER appear in inbox
+        self.assertNotIn("confidential-client-proj", inbox_text)
+        self.assertNotIn(str(child), inbox_text)
+        # Child LESSONS.md must remain completely untouched
+        self.assertEqual((child / "LESSONS.md").read_text(encoding="utf-8"), lessons_body)
+
+        # Second propose is completely idempotent
+        second_actions, second_err = sync_rules.run_propose(
+            source_root=self.source, target=child, manual_notes=(), dry_run=False
+        )
+        self.assertFalse(second_err)
+        self.assertTrue(any(a.startswith("NO_NEW_PROPOSALS") for a in second_actions))
+        self.assertEqual(inbox_path.read_text(encoding="utf-8"), inbox_text)
+
+        # Moving entry to Resolved still prevents duplicate re-proposal
+        resolved_inbox = inbox_text.replace("- [ ] ", "- [x] ")
+        inbox_path.write_text(resolved_inbox, encoding="utf-8")
+        third_actions, third_err = sync_rules.run_propose(
+            source_root=self.source, target=child, manual_notes=(), dry_run=False
+        )
+        self.assertFalse(third_err)
+        self.assertTrue(any(a.startswith("NO_NEW_PROPOSALS") for a in third_actions))
+
+        # Manual --note proposal works via CLI
+        note_code = sync_rules.main(
+            [
+                "--source",
+                str(self.source),
+                "--config",
+                str(self.config_path),
+                "propose",
+                "--note",
+                "[汎用][運用] 手動提案のテスト -> 確認 -> 追記",
+            ]
+        )
+        self.assertEqual(note_code, 0)
+        self.assertIn("手動提案のテスト", inbox_path.read_text(encoding="utf-8"))
+
+    def test_collect_all_deduplicates_across_projects_and_isolates_errors(self) -> None:
+        child_a = self.tmp_root / "private-alpha"
+        child_b = self.tmp_root / "private-beta"
+        child_bad = self.tmp_root / "missing-child"
+        child_a.mkdir()
+        child_b.mkdir()
+
+        shared_lesson = "- [汎用][設計] 共通の教訓 -> 問題 -> 対策\n"
+        (child_a / "LESSONS.md").write_text(
+            shared_lesson + "- [汎用][テスト] Alpha固有の汎用教訓 -> A -> B\n",
+            encoding="utf-8",
+        )
+        (child_b / "LESSONS.md").write_text(
+            shared_lesson + "- [汎用][運用] Beta固有の汎用教訓 -> C -> D\n",
+            encoding="utf-8",
+        )
+
+        for p in (child_a, child_b, child_bad):
+            sync_rules.register_project(self.registry, p, dry_run=False)
+
+        exit_code = sync_rules.main(
+            [
+                "--source",
+                str(self.source),
+                "--registry",
+                str(self.registry),
+                "--config",
+                str(self.config_path),
+                "collect",
+                "--all",
+            ]
+        )
+        self.assertEqual(exit_code, 1)  # child_bad missing caused non-zero exit
+
+        inbox_text = (self.source / sync_rules.INBOX_FILENAME).read_text(encoding="utf-8")
+        # Shared lesson appears exactly once, both unique lessons present, zero project names
+        self.assertEqual(inbox_text.count("共通の教訓"), 1)
+        self.assertIn("Alpha固有の汎用教訓", inbox_text)
+        self.assertIn("Beta固有の汎用教訓", inbox_text)
+        self.assertNotIn("private-alpha", inbox_text)
+        self.assertNotIn("private-beta", inbox_text)
 
 
 if __name__ == "__main__":

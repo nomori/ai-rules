@@ -1,0 +1,231 @@
+"""Project initialization workflow (init command)."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Literal, Sequence
+
+from sync_rules_lib.fs import (
+    compute_template_hashes,
+    get_upstream_rule_path,
+    get_upstream_template_path,
+    load_meta,
+    read_source_version,
+    read_utf8,
+    register_project,
+    save_meta,
+    scan_name_collisions,
+    write_utf8_atomic,
+)
+from sync_rules_lib.logic import (
+    render_agents_template,
+    render_spec_template,
+    resolve_domain_filenames,
+    sha256_text,
+)
+from sync_rules_lib.models import (
+    CollisionHit,
+    META_FILENAME,
+    PROJECT_OWNED_FILES,
+    ProjectMeta,
+)
+
+
+def run_init(
+    source_root: Path,
+    target: Path,
+    domains: Sequence[str],
+    existing_project: bool,
+    issue_mode: Literal["none", "enabled"],
+    registry_path: Path,
+    register: bool,
+    dry_run: bool,
+    allow_existing_collisions: bool = False,
+    write_incoming: bool = False,
+) -> tuple[list[str], bool]:
+    """Initialize or migrate a target project to ai-rules.
+
+    Stops without writing anything if same-name files already exist in root
+    or subdirectories on initial adoption unless allow_existing_collisions=True.
+    Returns (action_log, blocked_by_collision).
+    """
+    actions: list[str] = []
+    domain_files = resolve_domain_filenames(domains)
+    version = read_source_version(source_root)
+    now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+    if target.exists() and not target.is_dir():
+        raise ValueError(f"Target path is not a directory: {target}")
+
+    existing_meta = load_meta(target) if target.exists() else None
+    is_initial_adoption = existing_meta is None
+
+    recorded_files = dict(existing_meta.files) if existing_meta is not None else {}
+    effective_existing_project = (
+        existing_meta.existing_project_adoption if existing_meta is not None else False
+    ) or existing_project
+    known_subdirs = (
+        set(existing_meta.known_subdir_collisions) if existing_meta is not None else set()
+    )
+
+    # Preserve previously selected domains when re-running init without overwriting
+    merged_domains: list[str] = list(existing_meta.domains) if existing_meta is not None else []
+    for item in domain_files:
+        if item not in merged_domains:
+            merged_domains.append(item)
+
+    sync_targets = ["CORE_RULES.md", *merged_domains]
+    planned_names = [*sync_targets, "AGENTS.md", "SPEC.md", "LESSONS.md"]
+
+    # Pre-flight collision scan across root AND subdirectories
+    all_collisions = scan_name_collisions(target, planned_names) if target.exists() else []
+    subdir_collisions = [h for h in all_collisions if h.location == "SUBDIR"]
+    blocking_collisions: list[CollisionHit] = []
+
+    if is_initial_adoption:
+        blocking_collisions = list(all_collisions)
+    else:
+        for hit in all_collisions:
+            if hit.location == "SUBDIR" and hit.relative_path not in known_subdirs:
+                blocking_collisions.append(hit)
+            elif (
+                hit.location == "ROOT"
+                and hit.canonical_name not in PROJECT_OWNED_FILES
+                and hit.canonical_name not in recorded_files
+            ):
+                blocking_collisions.append(hit)
+
+    for hit in blocking_collisions:
+        actions.append(
+            f"COLLISION_{hit.location} {hit.relative_path} (conflicts with {hit.canonical_name})"
+        )
+
+    if blocking_collisions and not allow_existing_collisions:
+        actions.append(
+            "ABORTED_ON_COLLISION: Existing same-name files detected in root or subdirectories. Nothing was written."
+        )
+        actions.append(
+            "HINT: Review/consolidate existing files first, or re-run with --allow-existing-collisions (add --write-incoming to export *.incoming files for safe merge)."
+        )
+        return actions, True
+
+    if not target.exists():
+        actions.append(f"CREATE_DIR {target}")
+        if not dry_run:
+            target.mkdir(parents=True, exist_ok=True)
+
+    for hit in subdir_collisions:
+        actions.append(
+            f"WARN_SUBDIR_COLLISION {hit.relative_path} (kept untouched; watch for duplicate with root {hit.canonical_name})"
+        )
+
+    for filename in sync_targets:
+        upstream_path = get_upstream_rule_path(source_root, filename)
+        if not upstream_path.is_file():
+            actions.append(
+                f"SKIP_MISSING_UPSTREAM {filename} (upstream file missing in ai-rules)"
+            )
+            continue
+        upstream_text = read_utf8(upstream_path)
+        upstream_hash = sha256_text(upstream_text)
+        dest_path = target / filename
+
+        # Prefer on-disk casing from scan_name_collisions so Windows/POSIX behave consistently
+        root_case_hits = [
+            h for h in all_collisions if h.location == "ROOT" and h.canonical_name == filename
+        ]
+        if root_case_hits or dest_path.exists():
+            actual_path = (
+                target / root_case_hits[0].relative_path
+                if root_case_hits
+                else dest_path
+            )
+            try:
+                current_hash: str | None = sha256_text(read_utf8(actual_path))
+            except UnicodeDecodeError:
+                current_hash = None
+            if current_hash == upstream_hash and actual_path.name == filename:
+                actions.append(f"UNCHANGED {filename}")
+                recorded_files[filename] = upstream_hash
+            else:
+                # Never overwrite pre-existing rule files and never record an unmanaged
+                # file's hash as a clean baseline (prevents accidental overwrite on upgrade).
+                actions.append(
+                    f"SKIP_EXISTING {actual_path.name} (preserved untouched; unmanaged baseline)"
+                )
+                if write_incoming:
+                    incoming_path = target / f"{filename}.incoming"
+                    actions.append(f"WRITE_INCOMING {incoming_path.name}")
+                    if not dry_run:
+                        write_utf8_atomic(incoming_path, upstream_text)
+        else:
+            actions.append(f"COPY {filename}")
+            if not dry_run:
+                write_utf8_atomic(dest_path, upstream_text)
+            recorded_files[filename] = upstream_hash
+
+    # Project-owned files: NEVER overwrite if already present
+    for target_name in ("AGENTS.md", "SPEC.md", "LESSONS.md"):
+        dest_path = target / target_name
+        root_case_hits = [
+            h for h in all_collisions if h.location == "ROOT" and h.canonical_name == target_name
+        ]
+        tpl_text = read_utf8(get_upstream_template_path(source_root, target_name))
+        if target_name == "AGENTS.md":
+            rendered = render_agents_template(
+                tpl_text,
+                merged_domains,
+                effective_existing_project,
+                subdir_collisions=subdir_collisions,
+            )
+        elif target_name == "SPEC.md":
+            rendered = render_spec_template(tpl_text, merged_domains, issue_mode)
+        else:
+            rendered = tpl_text
+
+        if root_case_hits or dest_path.exists():
+            actual_name = (
+                root_case_hits[0].relative_path if root_case_hits else dest_path.name
+            )
+            actions.append(f"SKIP_OWNED {actual_name} (never overwritten)")
+            if write_incoming:
+                incoming_path = target / f"{target_name}.incoming"
+                actions.append(f"WRITE_INCOMING {incoming_path.name}")
+                if not dry_run:
+                    write_utf8_atomic(incoming_path, rendered)
+            continue
+
+        actions.append(f"CREATE {target_name}")
+        if not dry_run:
+            write_utf8_atomic(dest_path, rendered)
+
+    current_known_subdirs = tuple(
+        sorted({h.relative_path for h in subdir_collisions}, key=str.lower)
+    )
+    meta = ProjectMeta(
+        schema_version=1,
+        rules_version=version,
+        domains=tuple(merged_domains),
+        existing_project_adoption=effective_existing_project,
+        installed_at=(
+            existing_meta.installed_at
+            if existing_meta is not None and existing_meta.installed_at
+            else now_iso
+        ),
+        updated_at=now_iso,
+        files=recorded_files,
+        template_hashes=compute_template_hashes(source_root),
+        known_subdir_collisions=current_known_subdirs,
+    )
+    save_meta(target, meta, dry_run=dry_run)
+    actions.append(f"WRITE {META_FILENAME} (v{version})")
+
+    if register:
+        added = register_project(registry_path, target, dry_run=dry_run)
+        if added:
+            actions.append(f"REGISTER {target.resolve()}")
+        else:
+            actions.append(f"ALREADY_REGISTERED {target.resolve()}")
+
+    return actions, False
