@@ -13,11 +13,23 @@ Google Antigravity 等の AI コーディングエージェント向けに、個
 | `templates/AGENTS_TEMPLATE.md` | AIエージェントが自動読み込みする薄い入口ファイル（規約・教訓の参照先を集約） | **推奨**（`AGENTS.md` にリネーム） |
 | `templates/SPEC_TEMPLATE.md` | 実装前に壁打ちして埋める仕様・設計合意シートの雛形 | **推奨**（`SPEC.md` にリネーム） |
 | `templates/LESSONS_TEMPLATE.md` | 過去の失敗・盲点を1行で記録し、実装前点検に還流する教訓シートの雛形 | **推奨**（`LESSONS.md` にリネーム） |
+| `tools/sync_rules.py` | 導入（新規/既存）・状態確認・安全なバージョンアップ・一括管理を行う CLI（Python 3.12+ 標準ライブラリのみ） | 本リポジトリ側で実行 |
+| `tests/test_sync_rules.py` | `tools/sync_rules.py` の自動回帰テスト（一時ディレクトリ使用・実環境非汚染） | 本リポジトリ側で実行 |
+| `VERSION` / `CHANGELOG.md` | `ai-rules` 本体のバージョン定義と変更履歴 | 本リポジトリ側で管理 |
 
 ## 新規プロジェクト立ち上げ手順
 
-1. **必要なファイルだけを新規リポジトリのルートにコピーする**
-   - 例（Chrome拡張の場合）:
+1. **導入ツールで必要ファイルを配置する（推奨）**
+   - 新規プロジェクト（例: Chrome拡張）:
+     ```powershell
+     python tools/sync_rules.py init "C:\project\my-ext" --domain chrome --dry-run
+     python tools/sync_rules.py init "C:\project\my-ext" --domain chrome
+     ```
+   - 複数ドメインや Issue 運用ありの場合:
+     ```powershell
+     python tools/sync_rules.py init "C:\project\my-tool" --domain chrome --domain python --issue-mode enabled
+     ```
+   - 手動コピーする場合:
      ```bash
      cp /path/to/ai-rules/CORE_RULES.md ./
      cp /path/to/ai-rules/domains/DOMAIN_CHROME_EXT.md ./
@@ -25,8 +37,8 @@ Google Antigravity 等の AI コーディングエージェント向けに、個
      cp /path/to/ai-rules/templates/SPEC_TEMPLATE.md ./SPEC.md
      cp /path/to/ai-rules/templates/LESSONS_TEMPLATE.md ./LESSONS.md
      ```
-   - `AGENTS.md` 内の `DOMAIN_*.md` は実際に配置したファイル名へ書き換えます（自動読み込み対応エージェントなら以降の貼り忘れを防げます）。
-   - 複合構成（例: Chrome拡張＋Pythonブリッジ）の場合は、メイン層の `DOMAIN_*.md` を配置し、連携プロトコルは `SPEC.md` に記載します。
+   - `sync_rules.py init` は `AGENTS.md` の `DOMAIN_*.md` 行を自動置換し、管理メタ `.ai-rules.json` の生成とローカル登録（`tools/projects.local.json`・`.gitignore` 済み）まで行います。
+   - 複合構成（例: Chrome拡張＋Pythonブリッジ）の場合は、連携プロトコルを `SPEC.md` に記載します。
 
 2. **`.gitignore` と初期設定を確認する**
    - `.env`、ローカル出力データ（CSV・SQLite・ログ等）、キャッシュ、依存ディレクトリ（`node_modules/` / `.venv/` 等）を最初に `.gitignore` へ登録します。
@@ -42,6 +54,35 @@ Google Antigravity 等の AI コーディングエージェント向けに、個
 
    足りない前提、エッジケース、もっとシンプルな代替案があれば逆質問してください。
    ```
+
+## 既存プロジェクト（ルール未導入）への適用手順・注意点
+
+すでに動いているルール未導入のプロジェクトへ本規約を途中導入する場合、**初日から全コードへ一括適用しようとすると破綻しやすい**ため、以下の注意点と段階導入を守ってください。
+
+### 適用時の注意点
+- **既存コードへの遡及適用を禁止（差分適用）**: 導入直後に既存コードを規約に合わせて全面リファクタしない。**これから新規作成・変更する範囲だけ**に適用し、既存部分の整理は別ターンの代謝タスクに回す。
+- **既存技術スタックとの衝突は「例外」で吸収する**: たとえば既存の Chrome 拡張が React / Webpack を採用済みなど `DOMAIN_*.md` の制約と合わない場合、無理に載せ替えず `AGENTS.md` または `SPEC.md` に例外を1〜2行明記する（例: `既存UIはReact維持、新規ロジックのみ規約適用`）。
+- **テストゼロから一気に網羅しない**: 既存コード全体のテスト整備を先にやろうとせず、**次に触る箇所の周辺だけ特性テストを1〜3本追加**して安全網を少しずつ広げる（テスト環境自体が未構築なら、最初はビルド確認＋手動確認3行から始める）。
+- **ドキュメントは現行コードから逆生成する**: `SPEC.md` を白紙から手書きせず、まず AI に現行コードを読ませて「構成・検証コマンド・壊れポイント」の叩き台を作らせ、誤認だけ人間が直す。
+- **`.gitignore` と既存追跡ファイルを最初に点検する**: ルール未導入の期間に `.env`・出力データ・キャッシュ等が Git 追跡済みになっていないか導入時に一度確認する。
+
+### 段階導入ステップ
+1. **既存プロジェクト向けフラグ付きで最小セットを配置する**:
+   ```powershell
+   python tools/sync_rules.py init "C:\project\legacy-app" --domain python --existing --dry-run
+   python tools/sync_rules.py init "C:\project\legacy-app" --domain python --existing
+   ```
+   - 既存の `SPEC.md` / `LESSONS.md` / `AGENTS.md` があっても上書きせず、`AGENTS.md` 新規作成時は「既存スタック例外」記入欄を自動で追記します。
+2. **現状棚卸しプロンプトを投げる（まだコードは変えない）**:
+   ```text
+   この既存プロジェクトへ CORE_RULES.md を段階導入したいです。
+   既存コードの変更やリファクタは行わず、まずは現行コードを読み取って以下を報告してください。
+   1) 現在のファイル構成・利用スタックと、DOMAIN_*.md との差異（例外として明記すべき点）
+   2) 現在使える検証コマンド（ビルド・型チェック・Lint・テスト）の有無
+   3) .gitignore の漏れや、機密情報・ローカル出力データの混入リスク
+   4) 現行仕様をベースにした SPEC.md のドラフト案
+   ```
+3. **次の変更から通常ループを回す**: 以降の機能追加・修正から `Pre-Implementation Regression Check` と `LESSONS.md` 還流を適用し、節目で「振り返り・代謝プロンプト」を使って少しずつ構造を整える。
 
 ## 機能追加・改修時のプロンプト
 
@@ -62,4 +103,37 @@ CORE_RULES.md の自己改善プロセスに従い、プロジェクト全体の
 3) [汎用] 付きなど親リポジトリ（ai-rules）へ昇格すべき候補
 4) 形骸化・過剰で削れる既存ルール
 に分けて、まだファイルは編集せず優先度付きで提案だけ報告してください。
+```
+
+## 適用済みプロジェクトの状態確認・バージョンアップ（`sync_rules.py`）
+
+`ai-rules` 本体を更新したあと、適用済みプロジェクトへ安全にバージョンアップを反映できます。
+
+### 主なコマンド
+```powershell
+# 登録済みプロジェクト一覧を確認
+python tools/sync_rules.py list
+
+# 全プロジェクトの適用バージョン・差分・ローカル改変有無を一括確認
+python tools/sync_rules.py status --all
+
+# 事前確認（--dry-run --diff）してから一括バージョンアップ
+python tools/sync_rules.py upgrade --all --dry-run --diff
+python tools/sync_rules.py upgrade --all
+
+# 単一プロジェクト指定・ローカル改変があるファイルは .incoming として書き出して安全マージ
+python tools/sync_rules.py upgrade "C:\project\my-tool" --write-incoming --diff
+
+# 登録解除（移動・削除した案件を一覧から外す）
+python tools/sync_rules.py unregister "C:\project\old-tool"
+```
+
+### 安全仕様
+- **同期対象（`CORE_RULES.md` / `DOMAIN_*.md`）**: `.ai-rules.json` のハッシュと照合し、案件側で未改変なら自動更新。ローカル改変がある場合は無断上書きせず停止します（`--write-incoming` で `.incoming` 出力、`--force` 時のみ `.bak` バックアップ付き上書き）。
+- **案件固有（`SPEC.md` / `LESSONS.md` / `AGENTS.md`）**: `--force` を含め**絶対上書きしません**。雛形側に更新がある場合のみ通知します。
+- **登録一覧の保護**: 一括管理用の `tools/projects.local.json` は `.gitignore` 済みのため、マシン固有パスは Git に入りません。
+
+### ツール検証コマンド
+```powershell
+python -m unittest discover -s tests -v
 ```
