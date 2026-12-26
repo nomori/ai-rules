@@ -5,6 +5,7 @@
 - 追加: `ai-rules init` で管理済みプロジェクトへ後からドメインを追加（`ai-rules init <target> --domain <...>`）した際、固有ファイル（`AGENTS.md` / `SPEC.md`）を上書きせずに参照未記載分だけを `HINT_UPDATE_OWNED` として案内する機能を追加（`--dry-run` / 本実行共通、既に記載済みの場合は重複通知しない）
 - 追加: `ai-mode` に未登録ドメインのスタック検出（`detected_unregistered_stacks`：Go / Rust / 非 Web Node・TS / C# / Java・Kotlin / Flutter / Ruby / PHP / C・C++ / Swift / GAS / Shell 等、および `go test ./...` / `cargo test` の検証コマンド候補）と、空ディレクトリ／`README.md` のみの初期リポジトリを `docs` へ誤判定せず「ドメイン未確定コード開始 or `--profile docs`」として案内する判定を追加
 - 変更: `CORE_RULES.md`、`templates/AGENTS_TEMPLATE.md`、`templates/SPEC_TEMPLATE.md`、`skills/ai-rules-interactive/SKILL.md`、`README.md` に未登録ドメイン（`AGENTS.md` / `SPEC.md` へ記載・3案件以上で親 `domains/` へ昇格検討）と対話決定・ドメイン後付け手順および専用初回プロンプトを追記し、`tests/test_sync_rules.py` に回帰テストを追加
+- 変更: `README.md` を入口・ケース別早見表・日常コマンド中心へ大幅スリム化し、詳細ガイドを `docs/PROMPTS.md`・`docs/GUIDE_EXISTING.md`・`docs/REFERENCE.md` へ分離。あわせて `CORE_RULES.md` / `CORE_DOCS_RULES.md` の重複表現を引き算して可読性を改善（ルール内容・安全仕様は維持）
 
 ## 1.5.0 (2026-12-27)
 - 追加: 汎用 `.gitignore` ひな型 `templates/GITIGNORE_TEMPLATE`（`.env` / `*.incoming` / `*.bak` / ローカル出力・ログ・DB / Python / Node・Web / OS・エディタ生成物）を新設
