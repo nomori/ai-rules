@@ -1,0 +1,40 @@
+# Environment variables & secrets (NEVER commit)
+.env
+.env.*
+!.env.example
+*.local.*
+
+# ai-rules temporary merge / backup files
+*.incoming
+*.bak
+
+# Local output data, logs & databases
+*.log
+*.sqlite
+*.sqlite3
+*.db
+# *.csv
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Node.js / TypeScript / Web / Chrome Extension
+node_modules/
+dist/
+build/
+.vite/
+*.tsbuildinfo
+
+# OS & Editor artifacts
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo

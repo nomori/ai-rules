@@ -10,6 +10,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 DEFAULT_REGISTRY_PATH = REPO_ROOT / "tools" / "projects.local.json"
 META_FILENAME = ".ai-rules.json"
 VERSION_FILENAME = "VERSION"
+GITIGNORE_FILENAME = ".gitignore"
+GITIGNORE_TEMPLATE_FILENAME = "GITIGNORE_TEMPLATE"
 
 DOMAIN_MAP: dict[str, str] = {
     "chrome": "DOMAIN_CHROME_EXT.md",

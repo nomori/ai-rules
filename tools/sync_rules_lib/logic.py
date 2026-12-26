@@ -193,3 +193,38 @@ def build_unified_diff(old_text: str, new_text: str, label: str) -> str:
         tofile=f"upstream/{label}",
     )
     return "".join(diff)
+
+
+def find_missing_gitignore_patterns(
+    content: str,
+    *,
+    has_node: bool = False,
+    has_python: bool = False,
+) -> list[str]:
+    """Return recommended .gitignore patterns missing from the given content."""
+    lines = [
+        line.strip()
+        for line in normalize_newlines(content).splitlines()
+        if line.strip()
+        and not line.strip().startswith("#")
+        and not line.strip().startswith("!")
+    ]
+
+    def _has_pattern(tokens: Sequence[str]) -> bool:
+        return any(any(tok in line for tok in tokens) for line in lines)
+
+    missing: list[str] = []
+    if not _has_pattern((".env",)):
+        missing.append(".env")
+    if not _has_pattern(("*.incoming", ".incoming")):
+        missing.append("*.incoming")
+    if not _has_pattern(("*.bak", ".bak")):
+        missing.append("*.bak")
+    if has_node and not _has_pattern(("node_modules",)):
+        missing.append("node_modules/")
+    if has_python:
+        if not _has_pattern((".venv", "venv")):
+            missing.append(".venv/")
+        if not _has_pattern(("__pycache__",)):
+            missing.append("__pycache__/")
+    return missing

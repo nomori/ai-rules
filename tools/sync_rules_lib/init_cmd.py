@@ -8,6 +8,8 @@ from typing import Literal, Sequence
 
 from sync_rules_lib.fs import (
     compute_template_hashes,
+    find_root_file_case_insensitive,
+    get_upstream_gitignore_template_path,
     get_upstream_rule_path,
     get_upstream_template_path,
     load_meta,
@@ -19,6 +21,7 @@ from sync_rules_lib.fs import (
     write_utf8_atomic,
 )
 from sync_rules_lib.logic import (
+    find_missing_gitignore_patterns,
     render_agents_template,
     render_spec_template,
     resolve_domain_filenames,
@@ -28,6 +31,7 @@ from sync_rules_lib.logic import (
 from sync_rules_lib.models import (
     CollisionHit,
     DEFAULT_PROFILE,
+    GITIGNORE_FILENAME,
     META_FILENAME,
     PROJECT_OWNED_FILES,
     ProjectMeta,
@@ -250,6 +254,47 @@ def run_init(
         actions.append(f"CREATE {target_name}")
         if not dry_run:
             write_utf8_atomic(dest_path, rendered)
+
+    # .gitignore: single universal template, created only when absent (never blocks collisions, never overwritten)
+    gitignore_tpl_path = get_upstream_gitignore_template_path(source_root)
+    existing_gitignore = (
+        find_root_file_case_insensitive(target, GITIGNORE_FILENAME)
+        if target.exists()
+        else None
+    )
+    if existing_gitignore is not None:
+        actions.append(f"SKIP_OWNED {existing_gitignore.name} (never overwritten)")
+        has_node = effective_profile != "docs" and (
+            "DOMAIN_WEB_TS.md" in merged_domains
+            or "DOMAIN_CHROME_EXT.md" in merged_domains
+            or (target / "package.json").is_file()
+        )
+        has_python = effective_profile != "docs" and (
+            "DOMAIN_PYTHON.md" in merged_domains
+            or (target / "pyproject.toml").is_file()
+            or (target / "requirements.txt").is_file()
+        )
+        try:
+            missing_patterns = find_missing_gitignore_patterns(
+                read_utf8(existing_gitignore),
+                has_node=has_node,
+                has_python=has_python,
+            )
+        except (OSError, UnicodeDecodeError):
+            actions.append(
+                f"WARN_GITIGNORE_UNREADABLE {existing_gitignore.name} (could not inspect recommended patterns)"
+            )
+        else:
+            if missing_patterns:
+                actions.append(
+                    f"WARN_GITIGNORE_MISSING {existing_gitignore.name} (missing recommended: {', '.join(missing_patterns)})"
+                )
+    elif gitignore_tpl_path.is_file():
+        actions.append(f"CREATE {GITIGNORE_FILENAME}")
+        if not dry_run:
+            write_utf8_atomic(
+                target / GITIGNORE_FILENAME, read_utf8(gitignore_tpl_path)
+            )
 
     current_known_subdirs = tuple(
         sorted({h.relative_path for h in subdir_collisions}, key=str.lower)

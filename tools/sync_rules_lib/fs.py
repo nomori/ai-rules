@@ -14,6 +14,7 @@ from sync_rules_lib.models import (
     CORE_RULE_FILENAMES,
     CollisionHit,
     DEFAULT_PROFILE,
+    GITIGNORE_TEMPLATE_FILENAME,
     IGNORED_SCAN_DIRS,
     META_FILENAME,
     ProjectMeta,
@@ -106,6 +107,10 @@ def get_upstream_template_path(
     if spec.template_subdir:
         return source_root / "templates" / spec.template_subdir / template_name
     return source_root / "templates" / template_name
+
+
+def get_upstream_gitignore_template_path(source_root: Path) -> Path:
+    return source_root / "templates" / GITIGNORE_TEMPLATE_FILENAME
 
 
 def compute_template_hashes(

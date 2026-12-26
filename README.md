@@ -42,6 +42,7 @@ Google Antigravity 等の AI コーディングエージェント向けに、個
 | `templates/AGENTS_TEMPLATE.md` | コード案件向けの薄い入口ファイル（規約・教訓の参照先を集約） | **推奨**（`AGENTS.md` にリネーム） |
 | `templates/SPEC_TEMPLATE.md` | コード案件向けの仕様・設計合意シートの雛形 | **推奨**（`SPEC.md` にリネーム） |
 | `templates/LESSONS_TEMPLATE.md` | コード案件向けの教訓シートの雛形（過去の失敗・盲点を1行記録） | **推奨**（`LESSONS.md` にリネーム） |
+| `templates/GITIGNORE_TEMPLATE` | 共通 `.gitignore` の汎用雛形（`.env` / `*.incoming` / `*.bak` / ローカル出力・Python・Node・OS生成物） | **推奨**（未存在時に `.gitignore` へ自動配置） |
 | `templates/docs/` | 非コード／Markdown 案件（`--profile docs`）向けの `AGENTS_TEMPLATE.md` / `SPEC_TEMPLATE.md` / `LESSONS_TEMPLATE.md` 一式 | **推奨**（`docs` 案件で自動展開） |
 | `tools/sync_rules.py` | 導入（新規/既存）・取得（`pull`）・昇格提案（`propose` / `collect`）・状態確認・一括管理を行う CLI 入口（Python 3.12+ 標準ライブラリのみ） | 本リポジトリ側で実行（`pip install -e .` で `ai-rules` 化可） |
 | `tools/sync_rules_lib/` | `sync_rules.py` の責務別内部モジュール（`models` / `logic` / `fs` / `source` / `init_cmd` / `upgrade_cmd` / `promote_cmd` / `ai_mode` / `html_report` / `html_template` / `cli_parser` / `cli`） | 本リポジトリ側で管理 |
@@ -77,13 +78,14 @@ Google Antigravity 等の AI コーディングエージェント向けに、個
      Copy-Item "C:\path\to\ai-rules\templates\AGENTS_TEMPLATE.md" .\AGENTS.md
      Copy-Item "C:\path\to\ai-rules\templates\SPEC_TEMPLATE.md" .\SPEC.md
      Copy-Item "C:\path\to\ai-rules\templates\LESSONS_TEMPLATE.md" .\LESSONS.md
+     Copy-Item "C:\path\to\ai-rules\templates\GITIGNORE_TEMPLATE" .\.gitignore
      ```
      - 手動コピーした案件を後から `sync_rules.py` 管理下へ取り込む場合は、`python tools/sync_rules.py init "<案件パス>" --domain chrome --allow-existing-collisions` を実行すると、未改変の共通規約を管理対象として登録できます（固有ファイルは上書きされません）。
-   - `sync_rules.py init` は `AGENTS.md` の `DOMAIN_*.md` 行を自動置換し、管理メタ `.ai-rules.json` の生成とローカル登録（`tools/projects.local.json`・`.gitignore` 済み）まで行います。
+   - `sync_rules.py init` は `AGENTS.md` の `DOMAIN_*.md` 行の自動置換、`.gitignore` の初期配置（未存在時のみ `templates/GITIGNORE_TEMPLATE` をコピー／既存時は上書きせず不足推奨項目だけ警告）、管理メタ `.ai-rules.json` の生成とローカル登録（`tools/projects.local.json`・`.gitignore` 済み）まで行います。
    - 複合構成（例: Chrome拡張＋Pythonブリッジ）の場合は、連携プロトコルを `SPEC.md` に記載します。
 
 2. **`.gitignore` と初期設定を確認する**
-   - `.env`、ローカル出力データ（CSV・SQLite・ログ等）、キャッシュ、依存ディレクトリ（`node_modules/` / `.venv/` 等）、ルール更新時の一時ファイル（`*.incoming` / `*.bak`）を最初に `.gitignore` へ登録します。
+   - `init` で `.gitignore` が自動生成されます（既に `.gitignore` がある場合は上書きせず、`.env` / `*.incoming` / `*.bak` 等の不足があれば警告表示します）。案件固有の出力データ（CSV 等）があれば必要に応じて追記してください。
    - `SPEC.md` で「GitHub Issue 運用（なし / あり）」を選択しておきます。
 
 3. **Antigravity への初回プロンプトを投げる**

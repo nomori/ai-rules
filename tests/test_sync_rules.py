@@ -1677,5 +1677,149 @@ class TestDocsProfile(unittest.TestCase):
         self.assertEqual(before_snapshot, after_snapshot)
 
 
+class TestGitignoreTemplate(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp_root = Path(self._tmp.name)
+        self.source = _make_source_repo(self.tmp_root, version="1.5.0")
+        self.registry = self.tmp_root / "projects.local.json"
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_find_missing_gitignore_patterns_and_template_completeness(self) -> None:
+        tpl_text = (REPO_ROOT / "templates" / "GITIGNORE_TEMPLATE").read_text(
+            encoding="utf-8"
+        )
+        self.assertEqual(
+            sync_rules.find_missing_gitignore_patterns(
+                tpl_text, has_node=True, has_python=True
+            ),
+            [],
+        )
+        # Negation line must not falsely satisfy .env
+        missing = sync_rules.find_missing_gitignore_patterns(
+            "!.env.example\n# *.incoming\n", has_node=True, has_python=True
+        )
+        self.assertEqual(
+            missing,
+            [".env", "*.incoming", "*.bak", "node_modules/", ".venv/", "__pycache__/"],
+        )
+
+    def test_init_creates_gitignore_when_absent_and_excludes_from_template_hashes(self) -> None:
+        target = self.tmp_root / "fresh-app"
+
+        # Dry-run logs CREATE .gitignore without writing
+        dry_actions, dry_blocked = sync_rules.run_init(
+            source_root=self.source,
+            target=target,
+            domains=["python"],
+            existing_project=False,
+            issue_mode="none",
+            registry_path=self.registry,
+            register=True,
+            dry_run=True,
+        )
+        self.assertFalse(dry_blocked)
+        self.assertIn("CREATE .gitignore", dry_actions)
+        self.assertFalse(target.exists())
+
+        # Real init creates .gitignore identically to templates/GITIGNORE_TEMPLATE
+        actions, blocked = sync_rules.run_init(
+            source_root=self.source,
+            target=target,
+            domains=["python"],
+            existing_project=False,
+            issue_mode="none",
+            registry_path=self.registry,
+            register=True,
+            dry_run=False,
+        )
+        self.assertFalse(blocked)
+        self.assertIn("CREATE .gitignore", actions)
+        expected_text = (self.source / "templates" / "GITIGNORE_TEMPLATE").read_text(
+            encoding="utf-8"
+        )
+        self.assertEqual((target / ".gitignore").read_text(encoding="utf-8"), expected_text)
+
+        # .gitignore must NOT be tracked in template_hashes (no upgrade notification noise)
+        meta = json.loads((target / ".ai-rules.json").read_text(encoding="utf-8"))
+        self.assertNotIn(".gitignore", meta["template_hashes"])
+
+        (self.source / "templates" / "GITIGNORE_TEMPLATE").write_text(
+            expected_text + "\n# extra\n", encoding="utf-8"
+        )
+        report = sync_rules.inspect_project(self.source, target)
+        self.assertEqual(report.template_updates, ())
+
+        # Re-running init is idempotent and emits no missing warnings
+        rerun_actions, rerun_blocked = sync_rules.run_init(
+            source_root=self.source,
+            target=target,
+            domains=["python"],
+            existing_project=False,
+            issue_mode="none",
+            registry_path=self.registry,
+            register=True,
+            dry_run=False,
+        )
+        self.assertFalse(rerun_blocked)
+        self.assertIn("SKIP_OWNED .gitignore (never overwritten)", rerun_actions)
+        self.assertFalse(any(a.startswith("WARN_GITIGNORE_") for a in rerun_actions))
+
+    def test_init_preserves_existing_gitignore_without_collision_and_warns_missing(self) -> None:
+        target = self.tmp_root / "legacy-with-gitignore"
+        (target / "sub").mkdir(parents=True)
+        existing_content = "# Existing ignore\ndist/\n"
+        (target / ".gitignore").write_text(existing_content, encoding="utf-8")
+        (target / "sub" / ".gitignore").write_text("*.tmp\n", encoding="utf-8")
+
+        # Existing root & subdir .gitignore must NOT trigger collision block
+        actions, blocked = sync_rules.run_init(
+            source_root=self.source,
+            target=target,
+            domains=["python"],
+            existing_project=True,
+            issue_mode="none",
+            registry_path=self.registry,
+            register=True,
+            dry_run=False,
+        )
+        self.assertFalse(blocked)
+        self.assertEqual((target / ".gitignore").read_text(encoding="utf-8"), existing_content)
+        self.assertIn("SKIP_OWNED .gitignore (never overwritten)", actions)
+        warn_lines = [a for a in actions if a.startswith("WARN_GITIGNORE_MISSING")]
+        self.assertEqual(len(warn_lines), 1)
+        for token in (".env", "*.incoming", "*.bak", ".venv/", "__pycache__/"):
+            self.assertIn(token, warn_lines[0])
+        self.assertNotIn("node_modules/", warn_lines[0])
+
+        # Subdir .gitignore must not be reported as a subdir collision
+        report = sync_rules.inspect_project(self.source, target)
+        self.assertEqual(report.subdir_collisions, ())
+
+        # Docs profile checks only base recommended patterns (.env, *.incoming, *.bak)
+        docs_target = self.tmp_root / "docs-with-gitignore"
+        docs_target.mkdir()
+        (docs_target / ".gitignore").write_text(".env\n", encoding="utf-8")
+        docs_actions, docs_blocked = sync_rules.run_init(
+            source_root=self.source,
+            target=docs_target,
+            domains=[],
+            existing_project=True,
+            issue_mode="none",
+            registry_path=self.registry,
+            register=False,
+            dry_run=False,
+            profile="docs",
+        )
+        self.assertFalse(docs_blocked)
+        docs_warns = [a for a in docs_actions if a.startswith("WARN_GITIGNORE_MISSING")]
+        self.assertEqual(len(docs_warns), 1)
+        self.assertIn("*.incoming, *.bak", docs_warns[0])
+        self.assertNotIn("node_modules/", docs_warns[0])
+        self.assertNotIn(".venv/", docs_warns[0])
+
+
 if __name__ == "__main__":
     unittest.main()

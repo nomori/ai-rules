@@ -1,5 +1,11 @@
 # CHANGELOG.md
 
+## 1.5.0 (2026-12-27)
+- 追加: 汎用 `.gitignore` ひな型 `templates/GITIGNORE_TEMPLATE`（`.env` / `*.incoming` / `*.bak` / ローカル出力・ログ・DB / Python / Node・Web / OS・エディタ生成物）を新設
+- 追加: `ai-rules init` で対象プロジェクトに `.gitignore` が未存在の場合のみ `templates/GITIGNORE_TEMPLATE` から自動生成する機能を追加（既存 `.gitignore` は衝突ブロックせず無断上書きも禁止し、不足している推奨パターンだけを `WARN_GITIGNORE_MISSING` で警告表示；`template_hashes` の更新通知対象外）
+- 変更: `.gitignore` 推奨パターン検査ロジックを `tools/sync_rules_lib/logic.py` の `find_missing_gitignore_patterns` へ共通化（否定行 `!` による誤判定も防止）し、`ai-mode` と `init` で共用
+- 変更: `README.md` に `templates/GITIGNORE_TEMPLATE` と `init` 時の `.gitignore` 自動配置・不足警告の挙動を追記し、`tests/test_sync_rules.py` に回帰テストを追加
+
 ## 1.4.0 (2026-12-26)
 - 追加: 実装コードを持たない Markdown 主体プロジェクト（複数プロジェクト横断管理・横断設計・調査/ナレッジ蓄積、画像・構造化データ併用）向けのプロファイル分離機能（`--profile docs`、デフォルト `--profile code`）を追加
 - 追加: 非コード案件向け共通規約 `CORE_DOCS_RULES.md`（原則 MD 構成、SSOT、構成合意ゲート、既存記述・意思決定保護、事実/推測/未確認分離、リンク・データ整合性、`VERSION`/`CHANGELOG.md` 同期、2層自己改善）および専用テンプレート一式 `templates/docs/`（`AGENTS_TEMPLATE.md` / `SPEC_TEMPLATE.md` / `LESSONS_TEMPLATE.md`）を新設
