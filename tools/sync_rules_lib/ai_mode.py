@@ -101,35 +101,114 @@ def _audit_gitignore(
 
 
 _OTHER_CODE_EXTENSIONS: frozenset[str] = frozenset(
-    {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".go", ".rs", ".java", ".cs", ".c", ".cpp"}
+    {
+        ".ts",
+        ".tsx",
+        ".js",
+        ".jsx",
+        ".mjs",
+        ".cjs",
+        ".go",
+        ".rs",
+        ".java",
+        ".kt",
+        ".cs",
+        ".c",
+        ".cpp",
+        ".cc",
+        ".dart",
+        ".rb",
+        ".php",
+        ".swift",
+        ".gs",
+        ".ps1",
+        ".sh",
+    }
 )
 
 
-def _has_markdown_and_code_signals(target: Path) -> tuple[bool, bool]:
-    """Scan root and immediate non-ignored subdirs for .md and non-Python/Node code files."""
-    has_md = False
+def _scan_repo_signals(target: Path) -> tuple[bool, bool, bool, list[str], bool]:
+    """Scan root and immediate non-ignored subdirs for Markdown and unregistered stack signals.
+
+    Returns (has_readme_md, has_non_readme_md, has_other_code, primary_unregistered_stacks, has_shell_scripts).
+    """
+    has_readme_md = False
+    has_non_readme_md = False
     has_other_code = False
+    has_shell_scripts = False
+    detected_stacks: list[str] = []
+
+    def _add_stack(label: str) -> None:
+        if label not in detected_stacks:
+            detected_stacks.append(label)
+
     scan_dirs: list[Path] = [target]
     try:
         for entry in target.iterdir():
             if entry.is_dir() and entry.name not in IGNORED_SCAN_DIRS and not entry.name.startswith("."):
                 scan_dirs.append(entry)
     except OSError:
-        return False, False
+        return False, False, False, [], False
+
+    # Manifest / config file signals in root
+    if (target / "go.mod").is_file():
+        _add_stack("Go")
+    if (target / "Cargo.toml").is_file():
+        _add_stack("Rust")
+    if (target / "pom.xml").is_file() or (target / "build.gradle").is_file() or (target / "build.gradle.kts").is_file():
+        _add_stack("Java / Kotlin")
+    if (target / "pubspec.yaml").is_file():
+        _add_stack("Flutter / Dart")
+    if (target / "Gemfile").is_file():
+        _add_stack("Ruby")
+    if (target / "composer.json").is_file():
+        _add_stack("PHP")
+    if (target / "CMakeLists.txt").is_file():
+        _add_stack("C / C++")
+    if (target / ".clasp.json").is_file() or (target / "appsscript.json").is_file():
+        _add_stack("Google Apps Script")
 
     for directory in scan_dirs:
+        is_root = directory == target
         try:
             for item in directory.iterdir():
                 if not item.is_file():
                     continue
                 suffix = item.suffix.lower()
                 if suffix == ".md":
-                    has_md = True
+                    if is_root and item.name.lower() == "readme.md":
+                        has_readme_md = True
+                    else:
+                        has_non_readme_md = True
                 elif suffix in _OTHER_CODE_EXTENSIONS:
                     has_other_code = True
+
+                if suffix == ".go":
+                    _add_stack("Go")
+                elif suffix == ".rs":
+                    _add_stack("Rust")
+                elif suffix in (".csproj", ".sln", ".cs"):
+                    _add_stack("C# / .NET")
+                elif suffix in (".java", ".kt"):
+                    _add_stack("Java / Kotlin")
+                elif suffix == ".dart":
+                    _add_stack("Flutter / Dart")
+                elif suffix == ".rb":
+                    _add_stack("Ruby")
+                elif suffix == ".php":
+                    _add_stack("PHP")
+                elif suffix in (".c", ".cpp", ".cc"):
+                    _add_stack("C / C++")
+                elif suffix == ".swift":
+                    _add_stack("Swift")
+                elif suffix == ".gs":
+                    _add_stack("Google Apps Script")
+                elif suffix in (".ps1", ".sh"):
+                    has_shell_scripts = True
         except OSError:
             continue
-    return has_md, has_other_code
+
+    return has_readme_md, has_non_readme_md, has_other_code, detected_stacks, has_shell_scripts
 
 
 def detect_project_facts(target: Path) -> dict[str, object]:
@@ -192,25 +271,60 @@ def detect_project_facts(target: Path) -> dict[str, object]:
                 verify_commands.append(f"npm run {key}")
     if has_python and (target / "tests").is_dir():
         verify_commands.append("python -m unittest discover -s tests -v")
+    if (target / "go.mod").is_file():
+        verify_commands.append("go test ./...")
+    if (target / "Cargo.toml").is_file():
+        verify_commands.append("cargo test")
 
     existing_agent_files = [
         rel for rel in _OTHER_AGENT_PATHS if (target / rel).exists()
     ]
 
-    has_md, has_other_code = _has_markdown_and_code_signals(target)
-    detected_profile = (
-        "docs"
-        if not detected_domains and not has_node and not has_python and not has_other_code and has_md
-        else DEFAULT_PROFILE
+    (
+        has_readme_md,
+        has_non_readme_md,
+        has_other_code,
+        unregistered_stacks,
+        has_shell_scripts,
+    ) = _scan_repo_signals(target)
+
+    if has_node and "chrome" not in detected_domains and "web" not in detected_domains:
+        unregistered_stacks.insert(0, "Node.js / TypeScript")
+    if has_shell_scripts and not detected_domains and not unregistered_stacks:
+        unregistered_stacks.append("Shell / PowerShell")
+
+    if unregistered_stacks:
+        joined = ", ".join(unregistered_stacks)
+        stack_notes.append(
+            f"未登録ドメインのスタック（{joined}）を検出しました（既存の DOMAIN_*.md 対象外）。"
+            "CORE_RULES.md のみ（--domain 省略 / --domain none）で導入し、このスタック固有の技術制約・検証コマンドは AGENTS.md / SPEC.md に記載してください（同スタックが3案件以上になったら親の domains/ へ昇格検討）。"
+        )
+
+    has_any_code = bool(
+        detected_domains
+        or unregistered_stacks
+        or has_node
+        or has_python
+        or has_other_code
     )
-    if detected_profile == "docs":
+    if not has_any_code and has_non_readme_md:
+        detected_profile = "docs"
         stack_notes.append(
             "実装コードが見当たらず Markdown 中心の構成です（--profile docs 候補）。コードを持たないドキュメント・横断管理リポジトリか確認してください。"
         )
+    else:
+        detected_profile = DEFAULT_PROFILE
+        if not has_any_code:
+            starter_hint = "README.md のみ" if has_readme_md else "空ディレクトリ"
+            stack_notes.append(
+                f"実装コードおよび構成ドキュメントが未配置（{starter_hint}）です。"
+                "技術スタックを対話で決める実装案件なら --profile code（--domain なし）で開始し、合意後に既存ドメインへ決まった場合のみ ai-rules init <target> --domain <...> で後付けしてください。非コード／ドキュメント専用なら --profile docs を指定してください。"
+            )
 
     return {
         "detected_profile": detected_profile,
         "detected_domains": detected_domains,
+        "detected_unregistered_stacks": unregistered_stacks,
         "detected_stack_notes": stack_notes,
         "detected_verify_commands": verify_commands,
         "existing_agent_files": existing_agent_files,

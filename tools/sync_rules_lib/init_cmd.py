@@ -117,10 +117,18 @@ def run_init(
     )
 
     # Preserve previously selected domains when re-running init without overwriting
-    merged_domains: list[str] = list(existing_meta.domains) if existing_meta is not None else []
+    existing_domains_set = (
+        set(existing_meta.domains) if existing_meta is not None else set()
+    )
+    merged_domains: list[str] = (
+        list(existing_meta.domains) if existing_meta is not None else []
+    )
+    newly_added_domains: list[str] = []
     for item in domain_files:
         if item not in merged_domains:
             merged_domains.append(item)
+        if existing_meta is not None and item not in existing_domains_set:
+            newly_added_domains.append(item)
 
     sync_targets = [profile_spec.core_filename, *merged_domains]
     planned_names = [*sync_targets, "AGENTS.md", "SPEC.md", "LESSONS.md"]
@@ -254,6 +262,36 @@ def run_init(
         actions.append(f"CREATE {target_name}")
         if not dry_run:
             write_utf8_atomic(dest_path, rendered)
+
+    # When attaching domains to an already-managed project, remind the user/AI
+    # to reference newly added DOMAIN_*.md files in project-owned AGENTS.md / SPEC.md.
+    if newly_added_domains and target.exists():
+        agents_path = find_root_file_case_insensitive(target, "AGENTS.md")
+        if agents_path is not None:
+            try:
+                agents_text = read_utf8(agents_path)
+            except (OSError, UnicodeDecodeError):
+                agents_text = ""
+            missing_in_agents = [d for d in newly_added_domains if d not in agents_text]
+            for domain_file in missing_in_agents:
+                actions.append(
+                    f"HINT_UPDATE_OWNED {agents_path.name} "
+                    f"(add reference for newly attached domain: - `{domain_file}` — 適用ドメイン固有の技術・テスト規約)"
+                )
+
+        spec_path = find_root_file_case_insensitive(target, "SPEC.md")
+        if spec_path is not None:
+            try:
+                spec_text = read_utf8(spec_path)
+            except (OSError, UnicodeDecodeError):
+                spec_text = ""
+            missing_in_spec = [d for d in newly_added_domains if d not in spec_text]
+            if missing_in_spec:
+                refs = " / ".join(f"`{d}`" for d in missing_in_spec)
+                actions.append(
+                    f"HINT_UPDATE_OWNED {spec_path.name} "
+                    f"(update 適用ドメイン規約 to include: {refs})"
+                )
 
     # .gitignore: single universal template, created only when absent (never blocks collisions, never overwritten)
     gitignore_tpl_path = get_upstream_gitignore_template_path(source_root)

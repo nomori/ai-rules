@@ -65,6 +65,23 @@ Google Antigravity 等の AI コーディングエージェント向けに、個
      ```powershell
      python tools/sync_rules.py init "C:\project\my-tool" --domain chrome --domain python --issue-mode enabled
      ```
+   - 既存 3 ドメイン以外の実装案件（例: Go / Rust / Node CLI / GAS / C# / Flutter 等）の場合:
+     ```powershell
+     ai-rules init "C:\project\my-go-tool" --dry-run
+     ai-rules init "C:\project\my-go-tool"
+     ```
+     - `--domain` を省略（または `--domain none`）すると `CORE_RULES.md` のみを同期対象として配置します。そのスタック固有の技術制約・検証コマンドは案件固有層（`AGENTS.md` / `SPEC.md`）へ記載し、同じスタックの案件が 3 件以上になったら親リポジトリの `domains/` へ昇格を検討します（3の法則）。
+   - 実装コード案件だが、技術スタック／ドメインを AI との対話で決めたい場合（未確定スタート）:
+     ```powershell
+     # 1) まずは CORE_RULES.md のみ（--domain なし）で立ち上げて壁打ち開始
+     ai-rules init "C:\project\my-idea" --dry-run
+     ai-rules init "C:\project\my-idea"
+
+     # 2) 壁打ちで既存ドメイン（例: python）に決まったら実装前に後付け（既存固有ファイルは無改変・追記ヒント表示）
+     ai-rules init "C:\project\my-idea" --domain python --dry-run
+     ai-rules init "C:\project\my-idea" --domain python
+     ```
+     - 後付け時は `DOMAIN_*.md` のコピーと `.ai-rules.json` 更新が行われ、`AGENTS.md` / `SPEC.md` に参照が未記載の場合は追記ヒントが表示されます（`AGENTS.md` / `SPEC.md` は上書きされないため、指示どおり追記して実装へ進みます）。既存ドメイン外のスタックに決まった場合は後付け不要で、`AGENTS.md` / `SPEC.md` に合意した技術制約を記載して進めます。
    - 非コード／Markdown 案件（プロジェクト横断管理・横断設計・調査/ナレッジ蓄積、画像・データファイル併用）の場合:
      ```powershell
      ai-rules init "C:\project\my-project-hub" --profile docs --dry-run
@@ -89,7 +106,7 @@ Google Antigravity 等の AI コーディングエージェント向けに、個
    - `SPEC.md` で「GitHub Issue 運用（なし / あり）」を選択しておきます。
 
 3. **Antigravity への初回プロンプトを投げる**
-   - コード案件（`--profile code`）:
+   - コード案件（`--profile code`・ドメイン確定済み）:
      ```text
      CORE_RULES.md と DOMAIN_CHROME_EXT.md を前提規約として遵守してください。
      まずは実装に入らず、SPEC.md を一緒に埋めるための壁打ちをしたいです。
@@ -98,6 +115,18 @@ Google Antigravity 等の AI コーディングエージェント向けに、個
      （ここにアイデアを3行程度で記載）
 
      足りない前提、エッジケース、もっとシンプルな代替案があれば逆質問してください。
+     ```
+   - コード案件（`--profile code`・ドメイン未確定／対話で技術スタックを決めたい、または既存 3 ドメイン以外）:
+     ```text
+     CORE_RULES.md を前提規約として遵守してください（ドメイン規約は未確定／対象外スタックです）。
+     まずは実装に入らず、SPEC.md を一緒に埋めるための壁打ちをしたいです。
+
+     作りたいもの：
+     （ここにアイデアや解決したい課題を3行程度で記載）
+
+     実現形態・技術スタックの候補（Chrome拡張 / Python / Webアプリ / その他スタック）も含めて、
+     トレードオフ・足りない前提・エッジケース・もっとシンプルな代替案を逆質問・提案してください。
+     方針が決まったら、既存ドメインを後付けするか、案件固有の技術制約として SPEC.md / AGENTS.md に書くかもあわせて確認したいです。
      ```
    - 非コード／Markdown 案件（`--profile docs`）:
      ```text

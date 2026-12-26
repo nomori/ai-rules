@@ -37,7 +37,7 @@ If `ai-rules` is not installed in PATH, run `python <AI_RULES_HOME>/tools/sync_r
 
 Inspect the returned JSON:
 - `mode`: `"adopt"` (unmanaged existing project) or `"update"` (already managed)
-- `project_summary`: `detected_profile` (`"code"` or `"docs"`), `detected_domains`, `detected_stack_notes`,
+- `project_summary`: `detected_profile` (`"code"` or `"docs"`), `detected_domains`, `detected_unregistered_stacks`, `detected_stack_notes`,
   `detected_verify_commands`, `existing_agent_files`, `gitignore_audit`
 - `adopt` or `update` section depending on `mode`
 
@@ -55,6 +55,8 @@ resolve decisions one group at a time.
 
 Confirm with the user:
 1. **Profile & Domains**: Confirm `detected_profile` (`code` vs `docs` for Markdown-only projects with no implementation code) and, when `code`, confirm or adjust `detected_domains` (`chrome`, `python`, `web`, or `none`).
+   - **Unregistered stacks** (when `detected_unregistered_stacks` is non-empty, e.g., Go / Rust / Node CLI / GAS / C# / Flutter): recommend `--profile code` with **no `--domain`** (`CORE_RULES.md` only) and record stack-specific constraints & verify commands in `AGENTS.md` / `SPEC.md` (note: consider promoting to parent `domains/` once 3+ projects share the same stack).
+   - **Undecided / starter code repos** (empty dir or `README.md`-only): confirm whether the user wants an implementation-code repo whose stack/domain will be decided via dialogue (`--profile code` with no `--domain` first, then attach via `ai-rules init <target> --domain <...>` once decided) vs a non-code docs repo (`--profile docs`).
 2. **Collisions & Existing Agent Files**: If `adopt.collisions` or
    `existing_agent_files` (`CLAUDE.md`, `GEMINI.md`, `.cursorrules`, etc.) are
    non-empty, decide how to handle them (consolidate before init vs keep
@@ -93,4 +95,7 @@ Once the user answers, output a single clean handoff containing:
    - Merge snippet for any template updates or conflict resolution
 3. **Next Verification Step**: Remind the user to verify with the detected
    build/test commands and clean up any `*.incoming` / `*.bak` files after
-   merging.
+   merging. If starting with domain undecided, remind them that once a built-in
+   domain (`chrome` / `python` / `web`) is chosen via dialogue, they should run
+   `ai-rules init <target> --domain <...>` and add the `DOMAIN_*.md` reference
+   to `AGENTS.md` and `SPEC.md`.

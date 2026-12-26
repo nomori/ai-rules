@@ -1821,5 +1821,184 @@ class TestGitignoreTemplate(unittest.TestCase):
         self.assertNotIn(".venv/", docs_warns[0])
 
 
+class TestUnregisteredAndUndecidedDomains(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp_root = Path(self._tmp.name)
+        self.source = _make_source_repo(self.tmp_root, version="1.6.0")
+        self.registry = self.tmp_root / "projects.local.json"
+        self.config_path = self.tmp_root / "home-config" / "config.json"
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_undecided_code_start_and_later_domain_attach_emits_owned_update_hints(self) -> None:
+        target = self.tmp_root / "idea-app"
+
+        # 1) Start code project with no domain selected (undecided / dialogue-first)
+        init_actions, blocked = sync_rules.run_init(
+            source_root=self.source,
+            target=target,
+            domains=[],
+            existing_project=False,
+            issue_mode="none",
+            registry_path=self.registry,
+            register=True,
+            dry_run=False,
+        )
+        self.assertFalse(blocked)
+        self.assertIn("COPY CORE_RULES.md", init_actions)
+        self.assertFalse(any(a.startswith("HINT_UPDATE_OWNED") for a in init_actions))
+        meta_initial = json.loads((target / ".ai-rules.json").read_text(encoding="utf-8"))
+        self.assertEqual(meta_initial["profile"], "code")
+        self.assertEqual(meta_initial["domains"], [])
+
+        original_agents = (target / "AGENTS.md").read_text(encoding="utf-8")
+        original_spec = (target / "SPEC.md").read_text(encoding="utf-8")
+        self.assertNotIn("DOMAIN_PYTHON.md", original_agents)
+        self.assertIn("なし（汎用 `CORE_RULES.md` のみ）", original_spec)
+
+        # 2) Dry-run attach of python domain hints both AGENTS.md and SPEC.md without writing
+        dry_attach_actions, dry_blocked = sync_rules.run_init(
+            source_root=self.source,
+            target=target,
+            domains=["python"],
+            existing_project=False,
+            issue_mode="none",
+            registry_path=self.registry,
+            register=True,
+            dry_run=True,
+        )
+        self.assertFalse(dry_blocked)
+        self.assertIn("COPY DOMAIN_PYTHON.md", dry_attach_actions)
+        self.assertTrue(
+            any(
+                a.startswith("HINT_UPDATE_OWNED AGENTS.md") and "DOMAIN_PYTHON.md" in a
+                for a in dry_attach_actions
+            )
+        )
+        self.assertTrue(
+            any(
+                a.startswith("HINT_UPDATE_OWNED SPEC.md") and "DOMAIN_PYTHON.md" in a
+                for a in dry_attach_actions
+            )
+        )
+        self.assertFalse((target / "DOMAIN_PYTHON.md").exists())
+
+        # 3) Real attach copies DOMAIN_PYTHON.md, preserves owned files, emits hints
+        attach_actions, attach_blocked = sync_rules.run_init(
+            source_root=self.source,
+            target=target,
+            domains=["python"],
+            existing_project=False,
+            issue_mode="none",
+            registry_path=self.registry,
+            register=True,
+            dry_run=False,
+        )
+        self.assertFalse(attach_blocked)
+        self.assertTrue((target / "DOMAIN_PYTHON.md").is_file())
+        self.assertEqual((target / "AGENTS.md").read_text(encoding="utf-8"), original_agents)
+        self.assertEqual((target / "SPEC.md").read_text(encoding="utf-8"), original_spec)
+        self.assertTrue(any(a.startswith("HINT_UPDATE_OWNED AGENTS.md") for a in attach_actions))
+        self.assertTrue(any(a.startswith("HINT_UPDATE_OWNED SPEC.md") for a in attach_actions))
+
+        meta_after = json.loads((target / ".ai-rules.json").read_text(encoding="utf-8"))
+        self.assertEqual(meta_after["domains"], ["DOMAIN_PYTHON.md"])
+        self.assertIn("DOMAIN_PYTHON.md", meta_after["files"])
+
+        # 4) Idempotent re-run with same domain emits NO new hints
+        rerun_actions, rerun_blocked = sync_rules.run_init(
+            source_root=self.source,
+            target=target,
+            domains=["python"],
+            existing_project=False,
+            issue_mode="none",
+            registry_path=self.registry,
+            register=True,
+            dry_run=False,
+        )
+        self.assertFalse(rerun_blocked)
+        self.assertFalse(any(a.startswith("HINT_UPDATE_OWNED") for a in rerun_actions))
+
+        # 5) If AGENTS.md already references the domain being attached, skip AGENTS hint
+        (target / "AGENTS.md").write_text(
+            original_agents + "\n- `DOMAIN_WEB_TS.md`\n", encoding="utf-8"
+        )
+        second_attach, second_blocked = sync_rules.run_init(
+            source_root=self.source,
+            target=target,
+            domains=["web"],
+            existing_project=False,
+            issue_mode="none",
+            registry_path=self.registry,
+            register=True,
+            dry_run=False,
+        )
+        self.assertFalse(second_blocked)
+        self.assertFalse(any(a.startswith("HINT_UPDATE_OWNED AGENTS.md") for a in second_attach))
+        self.assertTrue(
+            any(
+                a.startswith("HINT_UPDATE_OWNED SPEC.md") and "DOMAIN_WEB_TS.md" in a
+                for a in second_attach
+            )
+        )
+
+    def test_ai_mode_detects_unregistered_stacks_and_starter_repos_read_only(self) -> None:
+        # Case 1: Go repository (unregistered stack)
+        go_repo = self.tmp_root / "go-cli"
+        go_repo.mkdir()
+        (go_repo / "go.mod").write_text("module example.com/cli\n\ngo 1.23\n", encoding="utf-8")
+        (go_repo / "main.go").write_text("package main\nfunc main() {}\n", encoding="utf-8")
+
+        go_report = sync_rules.build_ai_mode_report(self.source, go_repo)
+        go_summary = go_report["project_summary"]
+        self.assertEqual(go_summary["detected_profile"], "code")
+        self.assertEqual(go_summary["detected_domains"], [])
+        self.assertIn("Go", go_summary["detected_unregistered_stacks"])
+        self.assertIn("go test ./...", go_summary["detected_verify_commands"])
+        self.assertTrue(
+            any("未登録ドメインのスタック" in note for note in go_summary["detected_stack_notes"])
+        )
+        self.assertEqual(go_report["adopt"]["selected_domains"], [])
+        self.assertEqual(go_report["adopt"]["planned_files"][0], "CORE_RULES.md")
+
+        # Case 2: Non-web Node/TS CLI (unregistered stack)
+        node_cli = self.tmp_root / "node-cli"
+        node_cli.mkdir()
+        (node_cli / "package.json").write_text(
+            json.dumps({"name": "my-cli", "scripts": {"test": "node --test"}}),
+            encoding="utf-8",
+        )
+        node_report = sync_rules.build_ai_mode_report(self.source, node_cli)
+        node_summary = node_report["project_summary"]
+        self.assertEqual(node_summary["detected_profile"], "code")
+        self.assertEqual(node_summary["detected_domains"], [])
+        self.assertIn("Node.js / TypeScript", node_summary["detected_unregistered_stacks"])
+        self.assertIn("npm run test", node_summary["detected_verify_commands"])
+
+        # Case 3: README.md-only starter repo must NOT be misclassified as docs
+        starter_repo = self.tmp_root / "starter-repo"
+        starter_repo.mkdir()
+        (starter_repo / "README.md").write_text("# New Idea\n", encoding="utf-8")
+        starter_report = sync_rules.build_ai_mode_report(self.source, starter_repo)
+        starter_summary = starter_report["project_summary"]
+        self.assertEqual(starter_summary["detected_profile"], "code")
+        self.assertEqual(starter_summary["detected_domains"], [])
+        self.assertEqual(starter_summary["detected_unregistered_stacks"], [])
+        self.assertTrue(
+            any("README.md のみ" in note and "対話で決める" in note for note in starter_summary["detected_stack_notes"])
+        )
+
+        # Case 4: Empty directory stays code + undecided note
+        empty_repo = self.tmp_root / "empty-repo"
+        empty_repo.mkdir()
+        empty_report = sync_rules.build_ai_mode_report(self.source, empty_repo)
+        self.assertEqual(empty_report["project_summary"]["detected_profile"], "code")
+        self.assertTrue(
+            any("空ディレクトリ" in note for note in empty_report["project_summary"]["detected_stack_notes"])
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
