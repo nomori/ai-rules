@@ -2,7 +2,7 @@
 
 ## 1.3.1 (2026-12-26)
 - 変更: `CORE_RULES.md` §8（および §9 チェックリスト）を「§8-1 プロジェクトの自己改善（子リポジトリ完結）」と「§8-2 親規約 `ai-rules` の自己改善・還流（親リポジトリへ分離）」へ明示分割し、子側での共通規約直接編集禁止との整合を統一
-- 変更: `templates/AGENTS_TEMPLATE.md`・`templates/LESSONS_TEMPLATE.md`・`README.md` の振り返り／審査プロンプトを子プロジェクト用と親リポジトリ用の2ループへ明確に役割分離
+- 変更: `templates/AGENTS_TEMPLATE.md`・`templates/LESSONS_TEMPLATE.md`・`README.md` の振り返り／審査プロンプトを子プロジェクト用と親リポジトリ用の2ループへ明確に役割分離し、`README.md` に `.ai-rules.json` / `projects.local.json` / `~/.ai-rules/config.json` / `AGENTS.md` の仕組みと適用確認方法を追記
 
 ## 1.3.0 (2026-12-26)
 - 追加: 適用済みプロジェクトのバージョン・ドメイン・各規約の同期状態・ローカル改変/コンフリクト時の unified diff プレビュー・テンプレート更新通知・サブディレクトリ衝突・未昇格 `[汎用]` 教訓数・フィルタ/検索・推奨コマンドコピーを1枚で確認できるスタンドアロン HTML ダッシュボード機能（`ai-rules dashboard` / `ai-rules status --all --html`、`--open`・`--dry-run` 対応、デフォルト出力 `tools/status.local.html`）を追加（`html_report.py` / `html_template.py`）

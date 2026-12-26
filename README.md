@@ -10,6 +10,26 @@ Google Antigravity 等の AI コーディングエージェント向けに、個
 
 ![ai-rules 全体アーキテクチャ詳細図](assets/ai-rules-architecture-detail.jpg)
 
+## 仕組み：ルール適用の判定と AI への効かせ方
+
+「ルールが正しく適用されているか」は、**ファイル管理（CLI側）** と **AI の読み込み（エージェント側）** の2層で成り立っています。
+
+### 1. 管理ファイルの役割分担（CLI 側の適用判定）
+| ファイル | 置き場所 | Git 管理 | 役割 |
+| :--- | :--- | :--- | :--- |
+| `.ai-rules.json` | 各子プロジェクト直下 | **可**（ローカルパス非保存） | **適用の実体（台帳）**。適用バージョン・ドメイン・各規約の SHA-256 ハッシュを保持 |
+| `tools/projects.local.json` | 親リポジトリ内 | 不可（`.gitignore` 済） | **巡回用の住所録**。`--all` や `dashboard` で見に行く子プロジェクトのパス一覧のみ |
+| `~/.ai-rules/config.json` | ユーザーホーム配下 | 不可（マシンローカル） | 子プロジェクト側から親リポジトリを参照するための親パス設定（`ai-rules setup` で保存） |
+
+- **状態の判定方法**: `status` / `dashboard` / `upgrade` は、**「子の現在ファイル」「`.ai-rules.json` の記録ハッシュ」「親の最新ファイル」** の3点比較で `UP_TO_DATE` / `UPDATE_AVAILABLE` / `LOCALLY_MODIFIED` / `CONFLICT` / `MISSING` を判定します。
+- `projects.local.json` に載っていても子側に `.ai-rules.json` が無ければ未適用（`NOT_MANAGED`）扱いになり、逆に住所録未登録でも子側に `.ai-rules.json` があれば子から `ai-rules pull` できます（後から `ai-rules register` で一括管理へ追加可能）。
+
+### 2. AI エージェントへの効かせ方と確認方法
+- **自動読み込みの入口**: Antigravity 等のエージェントはリポジトリルートの `AGENTS.md` を自動読み込みします。`AGENTS.md` には最重要4原則を直書きし、詳細は `CORE_RULES.md` / `DOMAIN_*.md` / `SPEC.md` / `LESSONS.md` を参照する設計です。
+- **適用できているかの確認**:
+  - **ファイル配置・バージョン**: `ai-rules dashboard --open` または `ai-rules status --all`
+  - **AI が認識しているか**: 子プロジェクトのチャットで「このリポジトリで適用中の規約と基本ルールを3行で答えて」と聞くか、改修依頼時にコードを書かず Phase 1（事前点検報告）で止まるかで確認できます。
+
 ## ディレクトリ構成
 
 | パス | 役割 | 新規案件への持ち込み |
