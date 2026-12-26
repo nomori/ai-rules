@@ -22,10 +22,12 @@ from sync_rules_lib.logic import (
     render_agents_template,
     render_spec_template,
     resolve_domain_filenames,
+    resolve_profile,
     sha256_text,
 )
 from sync_rules_lib.models import (
     CollisionHit,
+    DEFAULT_PROFILE,
     META_FILENAME,
     PROJECT_OWNED_FILES,
     ProjectMeta,
@@ -43,6 +45,7 @@ def run_init(
     dry_run: bool,
     allow_existing_collisions: bool = False,
     write_incoming: bool = False,
+    profile: str | None = None,
 ) -> tuple[list[str], bool]:
     """Initialize or migrate a target project to ai-rules.
 
@@ -51,7 +54,6 @@ def run_init(
     Returns (action_log, blocked_by_collision).
     """
     actions: list[str] = []
-    domain_files = resolve_domain_filenames(domains)
     version = read_source_version(source_root)
     now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -72,6 +74,36 @@ def run_init(
     existing_meta = load_meta(target) if target.exists() else None
     is_initial_adoption = existing_meta is None
 
+    if existing_meta is not None:
+        existing_profile = resolve_profile(existing_meta.profile).name
+        if profile is not None:
+            requested_profile = resolve_profile(profile).name
+            if requested_profile != existing_profile:
+                raise ValueError(
+                    f"Target project is already managed with profile '{existing_profile}'; "
+                    f"cannot switch profile to '{requested_profile}' via init."
+                )
+        effective_profile = existing_profile
+    else:
+        effective_profile = resolve_profile(profile or DEFAULT_PROFILE).name
+
+    profile_spec = resolve_profile(effective_profile)
+    domain_files = resolve_domain_filenames(domains, profile=effective_profile)
+
+    upstream_core = get_upstream_rule_path(source_root, profile_spec.core_filename)
+    if not upstream_core.is_file():
+        raise ValueError(
+            f"Upstream core rule file missing for profile '{effective_profile}': {upstream_core}"
+        )
+    for target_name in ("AGENTS.md", "SPEC.md", "LESSONS.md"):
+        tpl_path = get_upstream_template_path(
+            source_root, target_name, profile=effective_profile
+        )
+        if not tpl_path.is_file():
+            raise ValueError(
+                f"Upstream template file missing for profile '{effective_profile}': {tpl_path}"
+            )
+
     recorded_files = dict(existing_meta.files) if existing_meta is not None else {}
     effective_existing_project = (
         existing_meta.existing_project_adoption if existing_meta is not None else False
@@ -86,7 +118,7 @@ def run_init(
         if item not in merged_domains:
             merged_domains.append(item)
 
-    sync_targets = ["CORE_RULES.md", *merged_domains]
+    sync_targets = [profile_spec.core_filename, *merged_domains]
     planned_names = [*sync_targets, "AGENTS.md", "SPEC.md", "LESSONS.md"]
 
     # Pre-flight collision scan across root AND subdirectories
@@ -182,16 +214,24 @@ def run_init(
         root_case_hits = [
             h for h in all_collisions if h.location == "ROOT" and h.canonical_name == target_name
         ]
-        tpl_text = read_utf8(get_upstream_template_path(source_root, target_name))
+        tpl_text = read_utf8(
+            get_upstream_template_path(source_root, target_name, profile=effective_profile)
+        )
         if target_name == "AGENTS.md":
             rendered = render_agents_template(
                 tpl_text,
                 merged_domains,
                 effective_existing_project,
                 subdir_collisions=subdir_collisions,
+                profile=effective_profile,
             )
         elif target_name == "SPEC.md":
-            rendered = render_spec_template(tpl_text, merged_domains, issue_mode)
+            rendered = render_spec_template(
+                tpl_text,
+                merged_domains,
+                issue_mode,
+                profile=effective_profile,
+            )
         else:
             rendered = tpl_text
 
@@ -226,11 +266,12 @@ def run_init(
         ),
         updated_at=now_iso,
         files=recorded_files,
-        template_hashes=compute_template_hashes(source_root),
+        template_hashes=compute_template_hashes(source_root, profile=effective_profile),
         known_subdir_collisions=current_known_subdirs,
+        profile=effective_profile,
     )
     save_meta(target, meta, dry_run=dry_run)
-    actions.append(f"WRITE {META_FILENAME} (v{version})")
+    actions.append(f"WRITE {META_FILENAME} (v{version}, profile={effective_profile})")
 
     if register:
         added = register_project(registry_path, target, dry_run=dry_run)

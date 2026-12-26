@@ -39,6 +39,7 @@ def format_status_report(report: ProjectStatusReport) -> str:
     lines.append(
         f"  version: {report.installed_version} (latest: {report.latest_version})"
     )
+    lines.append(f"  profile: {report.profile}")
     lines.append(
         f"  domains: {', '.join(report.domains) if report.domains else 'none'}"
     )
@@ -82,11 +83,13 @@ def _emit_ai_mode(
     target: Path,
     domains: Sequence[str],
     fmt: str,
+    profile: str | None = None,
 ) -> int:
     report = build_ai_mode_report(
         source_root=source_root,
         target=target,
         requested_domains=domains,
+        requested_profile=profile,
     )
     if fmt == "markdown":
         sys.stdout.write(format_ai_mode_markdown(report))
@@ -137,11 +140,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         registry_path = resolve_registry_path(args.registry, source_root)
 
         if args.command == "ai-mode":
-            return _emit_ai_mode(source_root, args.target, args.domain, args.format)
+            return _emit_ai_mode(
+                source_root, args.target, args.domain, args.format, profile=args.profile
+            )
 
         if args.command == "init":
             if args.ai_mode:
-                return _emit_ai_mode(source_root, args.target, args.domain, args.format)
+                return _emit_ai_mode(
+                    source_root,
+                    args.target,
+                    args.domain,
+                    args.format,
+                    profile=args.profile,
+                )
             actions, blocked = run_init(
                 source_root=source_root,
                 target=args.target,
@@ -153,6 +164,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 dry_run=args.dry_run,
                 allow_existing_collisions=args.allow_existing_collisions,
                 write_incoming=args.write_incoming,
+                profile=args.profile,
             )
             prefix = "[dry-run] " if args.dry_run else ""
             for act in actions:

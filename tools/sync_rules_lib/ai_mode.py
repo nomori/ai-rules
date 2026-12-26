@@ -14,12 +14,17 @@ from typing import Sequence
 from sync_rules_lib.fs import (
     find_root_file_case_insensitive,
     get_upstream_rule_path,
+    get_upstream_template_relpath,
     read_source_version,
     read_utf8,
     scan_name_collisions,
 )
-from sync_rules_lib.logic import build_unified_diff, resolve_domain_filenames
-from sync_rules_lib.models import META_FILENAME, TEMPLATE_MAP
+from sync_rules_lib.logic import (
+    build_unified_diff,
+    resolve_domain_filenames,
+    resolve_profile,
+)
+from sync_rules_lib.models import DEFAULT_PROFILE, IGNORED_SCAN_DIRS, META_FILENAME
 from sync_rules_lib.upgrade_cmd import inspect_project
 
 _OTHER_AGENT_PATHS: tuple[str, ...] = (
@@ -114,6 +119,38 @@ def _audit_gitignore(
     return {"exists": True, "missing_recommended": missing}
 
 
+_OTHER_CODE_EXTENSIONS: frozenset[str] = frozenset(
+    {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".go", ".rs", ".java", ".cs", ".c", ".cpp"}
+)
+
+
+def _has_markdown_and_code_signals(target: Path) -> tuple[bool, bool]:
+    """Scan root and immediate non-ignored subdirs for .md and non-Python/Node code files."""
+    has_md = False
+    has_other_code = False
+    scan_dirs: list[Path] = [target]
+    try:
+        for entry in target.iterdir():
+            if entry.is_dir() and entry.name not in IGNORED_SCAN_DIRS and not entry.name.startswith("."):
+                scan_dirs.append(entry)
+    except OSError:
+        return False, False
+
+    for directory in scan_dirs:
+        try:
+            for item in directory.iterdir():
+                if not item.is_file():
+                    continue
+                suffix = item.suffix.lower()
+                if suffix == ".md":
+                    has_md = True
+                elif suffix in _OTHER_CODE_EXTENSIONS:
+                    has_other_code = True
+        except OSError:
+            continue
+    return has_md, has_other_code
+
+
 def detect_project_facts(target: Path) -> dict[str, object]:
     """Inspect a project directory read-only and summarize stack/tool facts."""
     detected_domains: list[str] = []
@@ -179,7 +216,19 @@ def detect_project_facts(target: Path) -> dict[str, object]:
         rel for rel in _OTHER_AGENT_PATHS if (target / rel).exists()
     ]
 
+    has_md, has_other_code = _has_markdown_and_code_signals(target)
+    detected_profile = (
+        "docs"
+        if not detected_domains and not has_node and not has_python and not has_other_code and has_md
+        else DEFAULT_PROFILE
+    )
+    if detected_profile == "docs":
+        stack_notes.append(
+            "実装コードが見当たらず Markdown 中心の構成です（--profile docs 候補）。コードを持たないドキュメント・横断管理リポジトリか確認してください。"
+        )
+
     return {
+        "detected_profile": detected_profile,
         "detected_domains": detected_domains,
         "detected_stack_notes": stack_notes,
         "detected_verify_commands": verify_commands,
@@ -203,14 +252,24 @@ def _format_cli_target(target: Path) -> str:
 def _build_adopt_section(
     target: Path,
     domains: Sequence[str],
+    profile: str = DEFAULT_PROFILE,
 ) -> dict[str, object]:
-    domain_files = resolve_domain_filenames(domains)
-    planned_names = ["CORE_RULES.md", *domain_files, "AGENTS.md", "SPEC.md", "LESSONS.md"]
+    profile_spec = resolve_profile(profile)
+    domain_files = resolve_domain_filenames(domains, profile=profile_spec.name)
+    planned_names = [
+        profile_spec.core_filename,
+        *domain_files,
+        "AGENTS.md",
+        "SPEC.md",
+        "LESSONS.md",
+    ]
     collisions = scan_name_collisions(target, planned_names)
 
     target_arg = _format_cli_target(target)
     domain_flags = " ".join(f"--domain {d}" for d in domains)
     base_cmd = f"ai-rules init {target_arg}"
+    if profile_spec.name != DEFAULT_PROFILE:
+        base_cmd = f"{base_cmd} --profile {profile_spec.name}"
     if domain_flags:
         base_cmd = f"{base_cmd} {domain_flags}"
     base_cmd = f"{base_cmd} --existing"
@@ -222,6 +281,7 @@ def _build_adopt_section(
         commands.append(base_cmd)
 
     return {
+        "selected_profile": profile_spec.name,
         "selected_domains": list(domains),
         "planned_files": planned_names,
         "collisions": [
@@ -272,12 +332,18 @@ def _build_update_section(source_root: Path, target: Path) -> dict[str, object]:
 
     return {
         "error": report.error,
+        "profile": report.profile,
         "installed_version": report.installed_version,
         "latest_version": report.latest_version,
         "domains": list(report.domains),
         "synced_files": synced_entries,
         "template_updates": [
-            {"target_file": name, "upstream_template": f"templates/{TEMPLATE_MAP[name]}"}
+            {
+                "target_file": name,
+                "upstream_template": get_upstream_template_relpath(
+                    name, profile=report.profile
+                ),
+            }
             for name in report.template_updates
         ],
         "subdir_collisions": [
@@ -292,6 +358,7 @@ def build_ai_mode_report(
     source_root: Path,
     target: Path,
     requested_domains: Sequence[str] = (),
+    requested_profile: str | None = None,
 ) -> dict[str, object]:
     """Build a complete read-only diagnostic payload for interactive AI guidance."""
     resolved_target = target.expanduser().resolve()
@@ -313,13 +380,27 @@ def build_ai_mode_report(
     }
 
     if mode == "adopt":
-        detected = facts["detected_domains"]
-        effective_domains = (
-            list(requested_domains)
-            if requested_domains
-            else (list(detected) if isinstance(detected, list) else [])
+        has_explicit_domains = any(
+            d.strip().lower() not in ("", "none") for d in requested_domains
         )
-        payload["adopt"] = _build_adopt_section(resolved_target, effective_domains)
+        if requested_profile is not None:
+            effective_profile = resolve_profile(requested_profile).name
+        elif has_explicit_domains:
+            effective_profile = DEFAULT_PROFILE
+        else:
+            effective_profile = str(facts["detected_profile"])
+
+        detected = facts["detected_domains"]
+        if effective_profile == "docs" and not requested_domains:
+            effective_domains: list[str] = []
+        elif requested_domains:
+            effective_domains = list(requested_domains)
+        else:
+            effective_domains = list(detected) if isinstance(detected, list) else []
+
+        payload["adopt"] = _build_adopt_section(
+            resolved_target, effective_domains, profile=effective_profile
+        )
     else:
         payload["update"] = _build_update_section(source_root, resolved_target)
 

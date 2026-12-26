@@ -17,7 +17,7 @@ Google Antigravity 等の AI コーディングエージェント向けに、個
 ### 1. 管理ファイルの役割分担（CLI 側の適用判定）
 | ファイル | 置き場所 | Git 管理 | 役割 |
 | :--- | :--- | :--- | :--- |
-| `.ai-rules.json` | 各子プロジェクト直下 | **可**（ローカルパス非保存） | **適用の実体（台帳）**。適用バージョン・ドメイン・各規約の SHA-256 ハッシュを保持 |
+| `.ai-rules.json` | 各子プロジェクト直下 | **可**（ローカルパス非保存） | **適用の実体（台帳）**。適用バージョン・プロファイル（`code` / `docs`）・ドメイン・各規約の SHA-256 ハッシュを保持 |
 | `tools/projects.local.json` | 親リポジトリ内 | 不可（`.gitignore` 済） | **巡回用の住所録**。`--all` や `dashboard` で見に行く子プロジェクトのパス一覧のみ |
 | `~/.ai-rules/config.json` | ユーザーホーム配下 | 不可（マシンローカル） | 子プロジェクト側から親リポジトリを参照するための親パス設定（`ai-rules setup` で保存） |
 
@@ -34,13 +34,15 @@ Google Antigravity 等の AI コーディングエージェント向けに、個
 
 | パス | 役割 | 新規案件への持ち込み |
 | :--- | :--- | :--- |
-| `CORE_RULES.md` | 全案件共通ルール（設計ゲート、バージョニング、必須ドキュメント、自走Git、テスト・コメント規約） | **必須** |
+| `CORE_RULES.md` | コード案件向け共通ルール（`--profile code` デフォルト：設計ゲート、バージョニング、必須ドキュメント、自走Git、テスト・コメント規約） | **必須**（`code` 案件） |
+| `CORE_DOCS_RULES.md` | 非コード／Markdown 案件向け共通ルール（`--profile docs`：原則 MD・画像・データ構成、SSOT、整合性保護、事実/推測分離、バージョニング、自走Git、自己改善） | **必須**（`docs` 案件） |
 | `domains/DOMAIN_CHROME_EXT.md` | Chrome拡張固有（Manifest V3、TypeScriptのみ・Reactなし、セレクタ定数化、Shadow DOM） | Chrome拡張時のみ |
 | `domains/DOMAIN_PYTHON.md` | Python固有（標準ライブラリ優先、型ヒント、冪等性、`--dry-run`、`logging`） | Python/CLI/バッチ時のみ |
 | `domains/DOMAIN_WEB_TS.md` | Web/PWA固有（TypeScript + React + Vite、状態管理ミニマル、API境界集約） | Webアプリ/PWA時のみ |
-| `templates/AGENTS_TEMPLATE.md` | AIエージェントが自動読み込みする薄い入口ファイル（規約・教訓の参照先を集約） | **推奨**（`AGENTS.md` にリネーム） |
-| `templates/SPEC_TEMPLATE.md` | 実装前に壁打ちして埋める仕様・設計合意シートの雛形 | **推奨**（`SPEC.md` にリネーム） |
-| `templates/LESSONS_TEMPLATE.md` | 過去の失敗・盲点を1行で記録し、実装前点検に還流する教訓シートの雛形 | **推奨**（`LESSONS.md` にリネーム） |
+| `templates/AGENTS_TEMPLATE.md` | コード案件向けの薄い入口ファイル（規約・教訓の参照先を集約） | **推奨**（`AGENTS.md` にリネーム） |
+| `templates/SPEC_TEMPLATE.md` | コード案件向けの仕様・設計合意シートの雛形 | **推奨**（`SPEC.md` にリネーム） |
+| `templates/LESSONS_TEMPLATE.md` | コード案件向けの教訓シートの雛形（過去の失敗・盲点を1行記録） | **推奨**（`LESSONS.md` にリネーム） |
+| `templates/docs/` | 非コード／Markdown 案件（`--profile docs`）向けの `AGENTS_TEMPLATE.md` / `SPEC_TEMPLATE.md` / `LESSONS_TEMPLATE.md` 一式 | **推奨**（`docs` 案件で自動展開） |
 | `tools/sync_rules.py` | 導入（新規/既存）・取得（`pull`）・昇格提案（`propose` / `collect`）・状態確認・一括管理を行う CLI 入口（Python 3.12+ 標準ライブラリのみ） | 本リポジトリ側で実行（`pip install -e .` で `ai-rules` 化可） |
 | `tools/sync_rules_lib/` | `sync_rules.py` の責務別内部モジュール（`models` / `logic` / `fs` / `source` / `init_cmd` / `upgrade_cmd` / `promote_cmd` / `ai_mode` / `html_report` / `html_template` / `cli_parser` / `cli`） | 本リポジトリ側で管理 |
 | `skills/ai-rules-interactive/` | 既存プロジェクトへの初回導入・新ルール反映を**読み取り専用・対話形式**で進める Antigravity スキル | 本リポジトリ側で管理（`ai-rules setup --install-skill` で配置可） |
@@ -62,6 +64,12 @@ Google Antigravity 等の AI コーディングエージェント向けに、個
      ```powershell
      python tools/sync_rules.py init "C:\project\my-tool" --domain chrome --domain python --issue-mode enabled
      ```
+   - 非コード／Markdown 案件（プロジェクト横断管理・横断設計・調査/ナレッジ蓄積、画像・データファイル併用）の場合:
+     ```powershell
+     ai-rules init "C:\project\my-project-hub" --profile docs --dry-run
+     ai-rules init "C:\project\my-project-hub" --profile docs
+     ```
+     - `--profile docs` を指定すると、`CORE_DOCS_RULES.md` と `templates/docs/`（`AGENTS.md` / `SPEC.md` / `LESSONS.md`）が配置され、`.ai-rules.json` に `"profile": "docs"` が記録されます（`status` / `upgrade` / `pull` / `propose` / `dashboard` でコード案件と一緒に一元管理できます）。
    - 手動コピーする場合（PowerShell 例／bash 環境では `cp` で同様に配置）:
      ```powershell
      Copy-Item "C:\path\to\ai-rules\CORE_RULES.md" .\
@@ -79,15 +87,26 @@ Google Antigravity 等の AI コーディングエージェント向けに、個
    - `SPEC.md` で「GitHub Issue 運用（なし / あり）」を選択しておきます。
 
 3. **Antigravity への初回プロンプトを投げる**
-   ```text
-   CORE_RULES.md と DOMAIN_CHROME_EXT.md を前提規約として遵守してください。
-   まずは実装に入らず、SPEC.md を一緒に埋めるための壁打ちをしたいです。
+   - コード案件（`--profile code`）:
+     ```text
+     CORE_RULES.md と DOMAIN_CHROME_EXT.md を前提規約として遵守してください。
+     まずは実装に入らず、SPEC.md を一緒に埋めるための壁打ちをしたいです。
 
-   作りたいもの：
-   （ここにアイデアを3行程度で記載）
+     作りたいもの：
+     （ここにアイデアを3行程度で記載）
 
-   足りない前提、エッジケース、もっとシンプルな代替案があれば逆質問してください。
-   ```
+     足りない前提、エッジケース、もっとシンプルな代替案があれば逆質問してください。
+     ```
+   - 非コード／Markdown 案件（`--profile docs`）:
+     ```text
+     CORE_DOCS_RULES.md を前提規約として遵守してください。
+     まずは新規ドキュメント作成に入らず、SPEC.md（役割・ディレクトリ構成・正本ルール・非ゴール）を一緒に埋めるための壁打ちをしたいです。
+
+     このリポジトリで管理・設計したいもの：
+     （ここに目的や管理対象を3行程度で記載）
+
+     足りない前提、正本（SSOT）の切り方、もっとシンプルな構成案があれば逆質問してください。
+     ```
 
 ## 既存プロジェクト（ルール未導入）への適用手順・注意点
 
@@ -131,13 +150,18 @@ Google Antigravity 等の AI コーディングエージェント向けに、個
    ```
 3. **次の変更から通常ループを回す**: 以降の機能追加・修正から `Pre-Implementation Regression Check` と `LESSONS.md` 還流を適用し、節目で「振り返り・代謝プロンプト」を使って少しずつ構造を整える。
 
-## 機能追加・改修時のプロンプト
+## 機能追加・改修時（または既存ドキュメント改訂時）のプロンプト
 
-チャットで機能追加を依頼するとき、毎回長文を貼る代わりに以下の1行を添えるだけで `CORE_RULES.md`・`SPEC.md`・`LESSONS.md` の3ファイルが連動しやすくなります。
+チャットで機能追加・改訂を依頼するとき、毎回長文を貼る代わりに以下の1行を添えるだけで規約・`SPEC.md`・`LESSONS.md` の3ファイルが連動しやすくなります。
 
-```text
-CORE_RULES.md の Testing & Regression Protection と SPEC.md の Pre-Implementation Regression Check（Phase 1）に従い、まずはコードを書かずに点検結果だけ報告してください。
-```
+- コード案件（`--profile code`）:
+  ```text
+  CORE_RULES.md の Testing & Regression Protection と SPEC.md の Pre-Implementation Regression Check（Phase 1）に従い、まずはコードを書かずに点検結果だけ報告してください。
+  ```
+- 非コード／Markdown 案件（`--profile docs`）:
+  ```text
+  CORE_DOCS_RULES.md の Consistency & Integrity Protection と SPEC.md の Pre-Edit Consistency Check（Phase 1）に従い、まずはファイルを編集せずに点検結果だけ報告してください。
+  ```
 
 ## 振り返り・代謝プロンプト（子プロジェクト用：構造整理 ＆ 教訓棚卸し）
 
@@ -248,9 +272,9 @@ CORE_RULES.md §8-2（親規約 ai-rules の自己改善）に従い、PROMOTION
 ```
 
 ### 安全仕様（2層分離とバージョン管理）
-- **適用優先順位**: **案件固有（`AGENTS.md` / `SPEC.md`） ＞ ドメイン規約（`DOMAIN_*.md`） ＞ 全体共通（`CORE_RULES.md`）**。案件ごとの例外や公開範囲変更は共通ファイルを直接編集せず、`AGENTS.md` / `SPEC.md` に書いて上書きします。
-- **バージョン一元管理**: 各 `.md` 本文にはバージョン番号を持たせず、`.ai-rules.json`（バージョン＋各ファイルのハッシュ）で管理します。`.ai-rules.json` にマシン固有の絶対パスは保存しないため、そのまま Git 管理してもローカル環境パスは露出しません。
-- **同期対象（`CORE_RULES.md` / `DOMAIN_*.md`）**: `.ai-rules.json` のハッシュと照合し、案件側で未改変なら自動更新。ローカル改変がある場合は無断上書きせず停止します（`--write-incoming` で `.incoming` 出力、`--force` 時のみ `.bak` バックアップ付き上書き）。生成された `*.incoming` / `*.bak` はマージ・確認後に削除し、誤コミット防止のため `.gitignore` へも登録してください。
+- **適用優先順位**: **案件固有（`AGENTS.md` / `SPEC.md`） ＞ ドメイン規約（`DOMAIN_*.md`） ＞ 全体共通（`CORE_RULES.md` / `CORE_DOCS_RULES.md`）**。案件ごとの例外や公開範囲変更は共通ファイルを直接編集せず、`AGENTS.md` / `SPEC.md` に書いて上書きします。
+- **バージョン一元管理**: 各 `.md` 本文にはバージョン番号を持たせず、`.ai-rules.json`（バージョン・プロファイル・各ファイルのハッシュ）で管理します。`.ai-rules.json` にマシン固有の絶対パスは保存しないため、そのまま Git 管理してもローカル環境パスは露出しません。
+- **同期対象（`CORE_RULES.md` / `CORE_DOCS_RULES.md` / `DOMAIN_*.md`）**: `.ai-rules.json` のハッシュと照合し、案件側で未改変なら自動更新。ローカル改変がある場合は無断上書きせず停止します（`--write-incoming` で `.incoming` 出力、`--force` 時のみ `.bak` バックアップ付き上書き）。生成された `*.incoming` / `*.bak` はマージ・確認後に削除し、誤コミット防止のため `.gitignore` へも登録してください。
 - **案件固有（`SPEC.md` / `LESSONS.md` / `AGENTS.md`）**: `--force` を含め**絶対上書きしません**。雛形側に更新がある場合のみ通知します（`upgrade` 本実行時に確認済みとして基準ハッシュを更新するため、見落とし防止に事前 `status` または `--dry-run` の実行を推奨）。
 - **登録一覧の保護**: 一括管理用の `tools/projects.local.json` は `.gitignore` 済みのため、マシン固有パスは Git に入りません。
 

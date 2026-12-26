@@ -9,9 +9,11 @@ from pathlib import Path
 import tempfile
 from typing import Literal, Sequence
 
-from sync_rules_lib.logic import normalize_newlines, sha256_text
+from sync_rules_lib.logic import normalize_newlines, resolve_profile, sha256_text
 from sync_rules_lib.models import (
+    CORE_RULE_FILENAMES,
     CollisionHit,
+    DEFAULT_PROFILE,
     IGNORED_SCAN_DIRS,
     META_FILENAME,
     ProjectMeta,
@@ -78,20 +80,41 @@ def read_source_version(source_root: Path) -> str:
 
 
 def get_upstream_rule_path(source_root: Path, filename: str) -> Path:
-    if filename == "CORE_RULES.md":
-        return source_root / "CORE_RULES.md"
+    if filename in CORE_RULE_FILENAMES:
+        return source_root / filename
     return source_root / "domains" / filename
 
 
-def get_upstream_template_path(source_root: Path, target_filename: str) -> Path:
+def get_upstream_template_relpath(
+    target_filename: str,
+    profile: str = DEFAULT_PROFILE,
+) -> str:
+    spec = resolve_profile(profile)
     template_name = TEMPLATE_MAP[target_filename]
+    if spec.template_subdir:
+        return f"templates/{spec.template_subdir}/{template_name}"
+    return f"templates/{template_name}"
+
+
+def get_upstream_template_path(
+    source_root: Path,
+    target_filename: str,
+    profile: str = DEFAULT_PROFILE,
+) -> Path:
+    spec = resolve_profile(profile)
+    template_name = TEMPLATE_MAP[target_filename]
+    if spec.template_subdir:
+        return source_root / "templates" / spec.template_subdir / template_name
     return source_root / "templates" / template_name
 
 
-def compute_template_hashes(source_root: Path) -> dict[str, str]:
+def compute_template_hashes(
+    source_root: Path,
+    profile: str = DEFAULT_PROFILE,
+) -> dict[str, str]:
     hashes: dict[str, str] = {}
     for target_name in sorted(TEMPLATE_MAP.keys()):
-        tpl_path = get_upstream_template_path(source_root, target_name)
+        tpl_path = get_upstream_template_path(source_root, target_name, profile=profile)
         if tpl_path.is_file():
             hashes[target_name] = sha256_text(read_utf8(tpl_path))
     return hashes

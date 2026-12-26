@@ -1,5 +1,11 @@
 # CHANGELOG.md
 
+## 1.4.0 (2026-12-26)
+- 追加: 実装コードを持たない Markdown 主体プロジェクト（複数プロジェクト横断管理・横断設計・調査/ナレッジ蓄積、画像・構造化データ併用）向けのプロファイル分離機能（`--profile docs`、デフォルト `--profile code`）を追加
+- 追加: 非コード案件向け共通規約 `CORE_DOCS_RULES.md`（原則 MD 構成、SSOT、構成合意ゲート、既存記述・意思決定保護、事実/推測/未確認分離、リンク・データ整合性、`VERSION`/`CHANGELOG.md` 同期、2層自己改善）および専用テンプレート一式 `templates/docs/`（`AGENTS_TEMPLATE.md` / `SPEC_TEMPLATE.md` / `LESSONS_TEMPLATE.md`）を新設
+- 変更: `tools/sync_rules_lib/`（`models` / `logic` / `fs` / `init_cmd` / `upgrade_cmd` / `ai_mode` / `cli_parser` / `cli` / `html_report`）をプロファイル対応へ拡張し、`.ai-rules.json` への `profile` 保存（既存 `profile` 未記載メタの後方互換維持）、`docs` 案件へのコードドメイン誤指定防止、プロファイル別テンプレートハッシュ管理、`ai-mode` での Markdown 中心ディレクトリ自動判定、HTML ダッシュボードへのプロファイルバッジ表示を追加
+- 変更: `README.md` と `skills/ai-rules-interactive/SKILL.md` に `--profile docs` の導入・運用手順を追記し、`tests/test_sync_rules.py` に `docs` プロファイルの回帰テストを追加
+
 ## 1.3.1 (2026-12-26)
 - 変更: `CORE_RULES.md` §8（および §9 チェックリスト）を「§8-1 プロジェクトの自己改善（子リポジトリ完結）」と「§8-2 親規約 `ai-rules` の自己改善・還流（親リポジトリへ分離）」へ明示分割し、子側での共通規約直接編集禁止との整合を統一
 - 変更: `templates/AGENTS_TEMPLATE.md`・`templates/LESSONS_TEMPLATE.md`・`README.md` の振り返り／審査プロンプトを子プロジェクト用と親リポジトリ用の2ループへ明確に役割分離し、`README.md` に `.ai-rules.json` / `projects.local.json` / `~/.ai-rules/config.json` / `AGENTS.md` の仕組みと適用確認方法を追記

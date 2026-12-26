@@ -6,7 +6,14 @@ import difflib
 import hashlib
 from typing import Literal, Sequence
 
-from sync_rules_lib.models import CollisionHit, DOMAIN_MAP, SyncFileStatus
+from sync_rules_lib.models import (
+    CollisionHit,
+    DEFAULT_PROFILE,
+    DOMAIN_MAP,
+    PROFILE_SPECS,
+    ProfileSpec,
+    SyncFileStatus,
+)
 
 
 def normalize_newlines(text: str) -> str:
@@ -20,8 +27,21 @@ def sha256_text(text: str) -> str:
     return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
 
 
-def resolve_domain_filenames(domains: Sequence[str]) -> list[str]:
+def resolve_profile(profile: str | None) -> ProfileSpec:
+    """Validate and resolve a project profile name to its ProfileSpec."""
+    key = (profile or DEFAULT_PROFILE).strip().lower()
+    if key not in PROFILE_SPECS:
+        valid = ", ".join(sorted(PROFILE_SPECS.keys()))
+        raise ValueError(f"Unknown profile '{profile}'. Choose from: {valid}")
+    return PROFILE_SPECS[key]
+
+
+def resolve_domain_filenames(
+    domains: Sequence[str],
+    profile: str = DEFAULT_PROFILE,
+) -> list[str]:
     """Validate and deduplicate domain keys into canonical DOMAIN_*.md names."""
+    profile_spec = resolve_profile(profile)
     resolved: list[str] = []
     seen: set[str] = set()
     for raw in domains:
@@ -31,6 +51,16 @@ def resolve_domain_filenames(domains: Sequence[str]) -> list[str]:
         if key not in DOMAIN_MAP:
             valid = ", ".join(sorted(DOMAIN_MAP.keys()) + ["none"])
             raise ValueError(f"Unknown domain '{raw}'. Choose from: {valid}")
+        if key not in profile_spec.allowed_domains:
+            allowed = (
+                ", ".join(sorted(profile_spec.allowed_domains))
+                if profile_spec.allowed_domains
+                else "none"
+            )
+            raise ValueError(
+                f"Domain '{raw}' is not allowed for profile '{profile_spec.name}' "
+                f"(allowed: {allowed})."
+            )
         filename = DOMAIN_MAP[key]
         if filename not in seen:
             seen.add(filename)
@@ -43,8 +73,10 @@ def render_agents_template(
     domain_filenames: Sequence[str],
     existing_project: bool,
     subdir_collisions: Sequence[CollisionHit] = (),
+    profile: str = DEFAULT_PROFILE,
 ) -> str:
     """Customize AGENTS.md template for selected domains and adoption mode."""
+    profile_spec = resolve_profile(profile)
     lines = normalize_newlines(template_text).splitlines()
     rendered: list[str] = []
     for line in lines:
@@ -58,14 +90,24 @@ def render_agents_template(
         rendered.append(line)
 
     if existing_project or subdir_collisions:
-        rendered.extend(
-            [
-                "",
-                "## 既存プロジェクト導入時の例外・段階適用メモ",
-                "- 既存コードへの一括遡及適用・無断リファクタは禁止（新規・変更箇所から段階適用）。",
-                "- 既存スタックの例外（該当があれば記入）: （例: 既存UIは現行構成を維持、新規ロジックのみ規約適用）",
-            ]
-        )
+        if profile_spec.name == "docs":
+            rendered.extend(
+                [
+                    "",
+                    "## 既存プロジェクト導入時の例外・段階適用メモ",
+                    "- 既存ドキュメントへの一括遡及改変・無断再構成は禁止（新規・変更箇所から段階適用）。",
+                    "- 既存構成の例外（該当があれば記入）: （例: 既存の旧ディレクトリ構造は維持し、新規ドキュメントのみ規約適用）",
+                ]
+            )
+        else:
+            rendered.extend(
+                [
+                    "",
+                    "## 既存プロジェクト導入時の例外・段階適用メモ",
+                    "- 既存コードへの一括遡及適用・無断リファクタは禁止（新規・変更箇所から段階適用）。",
+                    "- 既存スタックの例外（該当があれば記入）: （例: 既存UIは現行構成を維持、新規ロジックのみ規約適用）",
+                ]
+            )
         if subdir_collisions:
             paths_str = ", ".join(f"`{hit.relative_path}`" for hit in subdir_collisions)
             rendered.append(
@@ -78,14 +120,17 @@ def render_spec_template(
     template_text: str,
     domain_filenames: Sequence[str],
     issue_mode: Literal["none", "enabled"],
+    profile: str = DEFAULT_PROFILE,
 ) -> str:
     """Customize SPEC.md template with selected domains and Issue mode."""
+    profile_spec = resolve_profile(profile)
     text = normalize_newlines(template_text)
-    domain_display = (
-        " / ".join(f"`{name}`" for name in domain_filenames)
-        if domain_filenames
-        else "なし（汎用 `CORE_RULES.md` のみ）"
-    )
+    if domain_filenames:
+        domain_display = " / ".join(f"`{name}`" for name in domain_filenames)
+    elif profile_spec.name == "docs":
+        domain_display = f"なし（`{profile_spec.core_filename}` のみ）"
+    else:
+        domain_display = f"なし（汎用 `{profile_spec.core_filename}` のみ）"
     issue_display = "あり" if issue_mode == "enabled" else "なし"
 
     lines = text.splitlines()

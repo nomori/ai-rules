@@ -17,6 +17,37 @@ DOMAIN_MAP: dict[str, str] = {
     "web": "DOMAIN_WEB_TS.md",
 }
 
+ProfileName = Literal["code", "docs"]
+DEFAULT_PROFILE: ProfileName = "code"
+
+
+@dataclass(frozen=True)
+class ProfileSpec:
+    name: ProfileName
+    core_filename: str
+    template_subdir: str
+    allowed_domains: frozenset[str]
+
+
+PROFILE_SPECS: dict[str, ProfileSpec] = {
+    "code": ProfileSpec(
+        name="code",
+        core_filename="CORE_RULES.md",
+        template_subdir="",
+        allowed_domains=frozenset(DOMAIN_MAP.keys()),
+    ),
+    "docs": ProfileSpec(
+        name="docs",
+        core_filename="CORE_DOCS_RULES.md",
+        template_subdir="docs",
+        allowed_domains=frozenset(),
+    ),
+}
+
+CORE_RULE_FILENAMES: frozenset[str] = frozenset(
+    spec.core_filename for spec in PROFILE_SPECS.values()
+)
+
 TEMPLATE_MAP: dict[str, str] = {
     "AGENTS.md": "AGENTS_TEMPLATE.md",
     "SPEC.md": "SPEC_TEMPLATE.md",
@@ -77,6 +108,7 @@ class ProjectMeta:
     files: dict[str, str] = field(default_factory=dict)
     template_hashes: dict[str, str] = field(default_factory=dict)
     known_subdir_collisions: tuple[str, ...] = ()
+    profile: str = DEFAULT_PROFILE
 
     @classmethod
     def from_dict(cls, data: dict[str, object]) -> ProjectMeta:
@@ -87,6 +119,8 @@ class ProjectMeta:
             else 1
         )
         rules_version = str(data.get("rules_version", "unknown"))
+        raw_profile = str(data.get("profile", DEFAULT_PROFILE) or DEFAULT_PROFILE).strip().lower()
+        profile = raw_profile or DEFAULT_PROFILE
 
         raw_domains = data.get("domains", [])
         domains = (
@@ -130,6 +164,7 @@ class ProjectMeta:
             files=files,
             template_hashes=template_hashes,
             known_subdir_collisions=known_subdirs,
+            profile=profile,
         )
 
     def to_dict(self) -> dict[str, object]:
@@ -137,6 +172,7 @@ class ProjectMeta:
         return {
             "schema_version": self.schema_version,
             "rules_version": self.rules_version,
+            "profile": self.profile,
             "domains": list(self.domains),
             "existing_project_adoption": self.existing_project_adoption,
             "installed_at": self.installed_at,
@@ -159,3 +195,4 @@ class ProjectStatusReport:
     template_updates: tuple[str, ...]
     subdir_collisions: tuple[CollisionHit, ...] = ()
     error: str | None = None
+    profile: str = DEFAULT_PROFILE

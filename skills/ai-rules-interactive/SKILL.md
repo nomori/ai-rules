@@ -37,7 +37,7 @@ If `ai-rules` is not installed in PATH, run `python <AI_RULES_HOME>/tools/sync_r
 
 Inspect the returned JSON:
 - `mode`: `"adopt"` (unmanaged existing project) or `"update"` (already managed)
-- `project_summary`: `detected_domains`, `detected_stack_notes`,
+- `project_summary`: `detected_profile` (`"code"` or `"docs"`), `detected_domains`, `detected_stack_notes`,
   `detected_verify_commands`, `existing_agent_files`, `gitignore_audit`
 - `adopt` or `update` section depending on `mode`
 
@@ -54,7 +54,7 @@ resolve decisions one group at a time.
 ### Branch A — `mode == "adopt"` (Initial Gradual Adoption)
 
 Confirm with the user:
-1. **Domains**: Confirm or adjust `detected_domains` (`chrome`, `python`, `web`, or `none`).
+1. **Profile & Domains**: Confirm `detected_profile` (`code` vs `docs` for Markdown-only projects with no implementation code) and, when `code`, confirm or adjust `detected_domains` (`chrome`, `python`, `web`, or `none`).
 2. **Collisions & Existing Agent Files**: If `adopt.collisions` or
    `existing_agent_files` (`CLAUDE.md`, `GEMINI.md`, `.cursorrules`, etc.) are
    non-empty, decide how to handle them (consolidate before init vs keep

@@ -89,6 +89,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Target project directory (default: current directory).",
     )
     aimode_p.add_argument(
+        "--profile",
+        choices=("code", "docs"),
+        default=None,
+        help="Optional profile override for adopt mode: code or docs.",
+    )
+    aimode_p.add_argument(
         "--domain",
         action="append",
         default=[],
@@ -106,6 +112,12 @@ def build_parser() -> argparse.ArgumentParser:
         "init", help="Apply ai-rules to a new or existing project."
     )
     init_p.add_argument("target", type=Path, help="Target project directory.")
+    init_p.add_argument(
+        "--profile",
+        choices=("code", "docs"),
+        default=None,
+        help="Project profile: code (default) or docs (Markdown-only, no implementation code).",
+    )
     init_p.add_argument(
         "--domain",
         action="append",

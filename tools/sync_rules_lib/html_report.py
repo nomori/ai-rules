@@ -181,7 +181,7 @@ def _render_project_card(entry: HtmlProjectEntry) -> str:
     rep = entry.report
     name = rep.target.name or str(rep.target)
     domains_attr = ",".join(rep.domains)
-    search_attr = f"{name} {rep.target} {' '.join(rep.domains)}"
+    search_attr = f"{name} {rep.target} {rep.profile} {' '.join(rep.domains)}"
 
     badges: list[str] = [
         f'<span class="badge {_state_badge_class(entry.overall_state)}">{esc(entry.overall_state)}</span>'
@@ -191,6 +191,8 @@ def _render_project_card(entry: HtmlProjectEntry) -> str:
         badges.append(
             f'<span class="badge {ver_cls}">v{esc(rep.installed_version)}</span>'
         )
+    if rep.managed:
+        badges.append(f'<span class="badge">profile: {esc(rep.profile)}</span>')
     for dom in rep.domains:
         badges.append(f'<span class="badge teal">{esc(dom)}</span>')
     if entry.pending_universal_lessons > 0:

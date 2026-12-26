@@ -10,6 +10,7 @@ from sync_rules_lib.fs import (
     compute_template_hashes,
     find_root_file_case_insensitive,
     get_upstream_rule_path,
+    get_upstream_template_relpath,
     load_meta,
     read_source_version,
     read_utf8,
@@ -20,6 +21,7 @@ from sync_rules_lib.fs import (
 from sync_rules_lib.logic import (
     build_unified_diff,
     classify_sync_file,
+    resolve_profile,
     sha256_text,
 )
 from sync_rules_lib.models import (
@@ -27,7 +29,6 @@ from sync_rules_lib.models import (
     PROJECT_OWNED_FILES,
     ProjectStatusReport,
     SyncFileStatus,
-    TEMPLATE_MAP,
 )
 
 
@@ -75,8 +76,24 @@ def inspect_project(source_root: Path, target: Path) -> ProjectStatusReport:
             error="NOT_MANAGED (.ai-rules.json missing)",
         )
 
+    try:
+        profile_spec = resolve_profile(meta.profile)
+    except ValueError as exc:
+        return ProjectStatusReport(
+            target=target,
+            exists=True,
+            managed=True,
+            installed_version=meta.rules_version,
+            latest_version=latest_version,
+            domains=meta.domains,
+            synced_files=(),
+            template_updates=(),
+            error=f"INVALID_PROFILE: {exc}",
+            profile=meta.profile,
+        )
+
     sync_statuses: list[SyncFileStatus] = []
-    for filename in ("CORE_RULES.md", *meta.domains):
+    for filename in (profile_spec.core_filename, *meta.domains):
         upstream_path = get_upstream_rule_path(source_root, filename)
         if not upstream_path.is_file():
             sync_statuses.append(
@@ -109,6 +126,7 @@ def inspect_project(source_root: Path, target: Path) -> ProjectStatusReport:
                 synced_files=tuple(sync_statuses),
                 template_updates=(),
                 error=f"READ_ERROR ({filename}): {exc}",
+                profile=profile_spec.name,
             )
         classified = classify_sync_file(
             current_hash=current_hash,
@@ -121,7 +139,7 @@ def inspect_project(source_root: Path, target: Path) -> ProjectStatusReport:
             )
         )
 
-    latest_tpl_hashes = compute_template_hashes(source_root)
+    latest_tpl_hashes = compute_template_hashes(source_root, profile=profile_spec.name)
     template_updates = tuple(
         tpl_target
         for tpl_target, latest_hash in latest_tpl_hashes.items()
@@ -131,7 +149,14 @@ def inspect_project(source_root: Path, target: Path) -> ProjectStatusReport:
     subdir_hits = tuple(
         h
         for h in scan_name_collisions(
-            target, ("CORE_RULES.md", *meta.domains, "AGENTS.md", "SPEC.md", "LESSONS.md")
+            target,
+            (
+                profile_spec.core_filename,
+                *meta.domains,
+                "AGENTS.md",
+                "SPEC.md",
+                "LESSONS.md",
+            ),
         )
         if h.location == "SUBDIR"
     )
@@ -146,6 +171,7 @@ def inspect_project(source_root: Path, target: Path) -> ProjectStatusReport:
         synced_files=tuple(sync_statuses),
         template_updates=template_updates,
         subdir_collisions=subdir_hits,
+        profile=profile_spec.name,
     )
 
 
@@ -238,12 +264,13 @@ def run_upgrade(
 
     # Notify template changes without ever overwriting project-owned files
     for tpl_name in report.template_updates:
+        tpl_rel = get_upstream_template_relpath(tpl_name, profile=report.profile)
         actions.append(
-            f"TEMPLATE_UPDATED {tpl_name} (project-owned: NOT overwritten; review {TEMPLATE_MAP[tpl_name]})"
+            f"TEMPLATE_UPDATED {tpl_name} (project-owned: NOT overwritten; review {tpl_rel})"
         )
 
     latest_version = read_source_version(source_root)
-    latest_tpl_hashes = compute_template_hashes(source_root)
+    latest_tpl_hashes = compute_template_hashes(source_root, profile=report.profile)
     tpl_dirty = bool(report.template_updates)
     now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
 

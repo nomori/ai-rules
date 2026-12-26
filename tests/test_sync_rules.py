@@ -34,6 +34,7 @@ def _make_source_repo(root: Path, version: str = "1.0.0") -> Path:
     src.mkdir(parents=True, exist_ok=True)
     (src / "VERSION").write_text(f"{version}\n", encoding="utf-8")
     shutil.copy2(REPO_ROOT / "CORE_RULES.md", src / "CORE_RULES.md")
+    shutil.copy2(REPO_ROOT / "CORE_DOCS_RULES.md", src / "CORE_DOCS_RULES.md")
     shutil.copytree(REPO_ROOT / "domains", src / "domains")
     shutil.copytree(REPO_ROOT / "templates", src / "templates")
     return src
@@ -1409,6 +1410,271 @@ class TestHtmlDashboard(unittest.TestCase):
         # Strict XSS escape check
         self.assertNotIn("<script>alert('xss')</script>", html_text)
         self.assertIn("&lt;script&gt;alert(&#x27;xss&#x27;)&lt;/script&gt;", html_text)
+
+
+class TestDocsProfile(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp_root = Path(self._tmp.name)
+        self.source = _make_source_repo(self.tmp_root, version="1.4.0")
+        self.registry = self.tmp_root / "projects.local.json"
+        self.config_path = self.tmp_root / "home-config" / "config.json"
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_docs_lessons_template_starts_without_active_entries(self) -> None:
+        lessons_tpl = (REPO_ROOT / "templates" / "docs" / "LESSONS_TEMPLATE.md").read_text(
+            encoding="utf-8"
+        )
+        self.assertEqual(sync_rules.extract_universal_lessons(lessons_tpl), [])
+        in_comment = False
+        active_bullets: list[str] = []
+        for raw_line in lessons_tpl.splitlines():
+            line = raw_line.strip()
+            if "<!--" in line and "-->" not in line:
+                in_comment = True
+                continue
+            if in_comment:
+                if "-->" in line:
+                    in_comment = False
+                continue
+            if line.startswith("- "):
+                active_bullets.append(line)
+        self.assertEqual(active_bullets, [])
+
+    def test_docs_init_dry_run_idempotency_and_validation(self) -> None:
+        target = self.tmp_root / "project-hub"
+
+        # Code-only domain must be rejected for docs profile
+        with self.assertRaises(ValueError):
+            sync_rules.run_init(
+                source_root=self.source,
+                target=target,
+                domains=["python"],
+                existing_project=False,
+                issue_mode="none",
+                registry_path=self.registry,
+                register=True,
+                dry_run=True,
+                profile="docs",
+            )
+        self.assertFalse(target.exists())
+
+        # Dry-run creates nothing
+        dry_code = sync_rules.main(
+            [
+                "--source",
+                str(self.source),
+                "--registry",
+                str(self.registry),
+                "--config",
+                str(self.config_path),
+                "init",
+                str(target),
+                "--profile",
+                "docs",
+                "--dry-run",
+            ]
+        )
+        self.assertEqual(dry_code, 0)
+        self.assertFalse(target.exists())
+
+        # Real init creates CORE_DOCS_RULES.md + docs templates (never CORE_RULES.md)
+        real_code = sync_rules.main(
+            [
+                "--source",
+                str(self.source),
+                "--registry",
+                str(self.registry),
+                "--config",
+                str(self.config_path),
+                "init",
+                str(target),
+                "--profile",
+                "docs",
+                "--issue-mode",
+                "enabled",
+            ]
+        )
+        self.assertEqual(real_code, 0)
+        self.assertTrue((target / "CORE_DOCS_RULES.md").is_file())
+        self.assertFalse((target / "CORE_RULES.md").exists())
+        agents_text = (target / "AGENTS.md").read_text(encoding="utf-8")
+        spec_text = (target / "SPEC.md").read_text(encoding="utf-8")
+        self.assertIn("`CORE_DOCS_RULES.md`", agents_text)
+        self.assertNotIn("`DOMAIN_*.md`", agents_text)
+        self.assertIn("Pre-Edit Consistency Check", spec_text)
+        self.assertIn("- **GitHub Issue 運用**: あり", spec_text)
+
+        meta = json.loads((target / ".ai-rules.json").read_text(encoding="utf-8"))
+        self.assertEqual(meta["profile"], "docs")
+        self.assertIn("CORE_DOCS_RULES.md", meta["files"])
+        self.assertNotIn("CORE_RULES.md", meta["files"])
+
+        # Re-running init without --profile preserves docs profile idempotently
+        rerun_actions, rerun_blocked = sync_rules.run_init(
+            source_root=self.source,
+            target=target,
+            domains=[],
+            existing_project=False,
+            issue_mode="enabled",
+            registry_path=self.registry,
+            register=True,
+            dry_run=False,
+        )
+        self.assertFalse(rerun_blocked)
+        self.assertIn("UNCHANGED CORE_DOCS_RULES.md", rerun_actions)
+        self.assertEqual((target / "AGENTS.md").read_text(encoding="utf-8"), agents_text)
+
+        # Attempting to switch profile via init must raise ValueError
+        with self.assertRaises(ValueError):
+            sync_rules.run_init(
+                source_root=self.source,
+                target=target,
+                domains=[],
+                existing_project=False,
+                issue_mode="none",
+                registry_path=self.registry,
+                register=False,
+                dry_run=True,
+                profile="code",
+            )
+
+    def test_docs_upgrade_isolates_code_templates_and_supports_propose_and_dashboard(self) -> None:
+        docs_proj = self.tmp_root / "my-hub"
+        code_proj = self.tmp_root / "my-app"
+
+        sync_rules.run_init(
+            source_root=self.source,
+            target=docs_proj,
+            domains=[],
+            existing_project=False,
+            issue_mode="none",
+            registry_path=self.registry,
+            register=True,
+            dry_run=False,
+            profile="docs",
+        )
+        sync_rules.run_init(
+            source_root=self.source,
+            target=code_proj,
+            domains=["python"],
+            existing_project=False,
+            issue_mode="none",
+            registry_path=self.registry,
+            register=True,
+            dry_run=False,
+            profile="code",
+        )
+
+        # Simulate legacy code project .ai-rules.json without 'profile' key (backward compatibility)
+        code_meta_path = code_proj / ".ai-rules.json"
+        legacy_meta = json.loads(code_meta_path.read_text(encoding="utf-8"))
+        legacy_meta.pop("profile", None)
+        code_meta_path.write_text(json.dumps(legacy_meta, indent=2) + "\n", encoding="utf-8")
+        legacy_report = sync_rules.inspect_project(self.source, code_proj)
+        self.assertIsNone(legacy_report.error)
+        self.assertEqual(legacy_report.profile, "code")
+
+        # Update ONLY code's SPEC_TEMPLATE.md -> docs project must NOT see a template notice
+        (self.source / "templates" / "SPEC_TEMPLATE.md").write_text(
+            (self.source / "templates" / "SPEC_TEMPLATE.md").read_text(encoding="utf-8")
+            + "\n## Code Only\n",
+            encoding="utf-8",
+        )
+        docs_report_before = sync_rules.inspect_project(self.source, docs_proj)
+        self.assertEqual(docs_report_before.template_updates, ())
+        code_report_before = sync_rules.inspect_project(self.source, code_proj)
+        self.assertEqual(code_report_before.template_updates, ("SPEC.md",))
+
+        # Release v1.5.0 updating CORE_DOCS_RULES.md and templates/docs/SPEC_TEMPLATE.md
+        (self.source / "VERSION").write_text("1.5.0\n", encoding="utf-8")
+        (self.source / "CORE_DOCS_RULES.md").write_text(
+            (self.source / "CORE_DOCS_RULES.md").read_text(encoding="utf-8") + "\n<!-- v1.5.0 -->\n",
+            encoding="utf-8",
+        )
+        (self.source / "templates" / "docs" / "SPEC_TEMPLATE.md").write_text(
+            (self.source / "templates" / "docs" / "SPEC_TEMPLATE.md").read_text(encoding="utf-8")
+            + "\n## Docs Extra\n",
+            encoding="utf-8",
+        )
+
+        upgrade_actions, had_conflict = sync_rules.run_upgrade(
+            source_root=self.source,
+            target=docs_proj,
+            dry_run=False,
+            write_incoming=False,
+            force=False,
+            show_diff=False,
+        )
+        self.assertFalse(had_conflict)
+        self.assertIn("UPDATE CORE_DOCS_RULES.md", upgrade_actions)
+        self.assertTrue(
+            any("templates/docs/SPEC_TEMPLATE.md" in a for a in upgrade_actions)
+        )
+        self.assertIn("<!-- v1.5.0 -->", (docs_proj / "CORE_DOCS_RULES.md").read_text(encoding="utf-8"))
+
+        # Propose [汎用] lesson from docs project works anonymously
+        (docs_proj / "LESSONS.md").write_text(
+            "# LESSONS.md\n- [汎用][整合] 台帳を2箇所に重複記載 -> 状態が矛盾 -> 正本を1箇所に統一\n",
+            encoding="utf-8",
+        )
+        prop_actions, prop_err = sync_rules.run_propose(
+            source_root=self.source, target=docs_proj, manual_notes=(), dry_run=False
+        )
+        self.assertFalse(prop_err)
+        self.assertTrue(any(a.startswith("UPDATE_INBOX") for a in prop_actions))
+        inbox_text = (self.source / sync_rules.INBOX_FILENAME).read_text(encoding="utf-8")
+        self.assertIn("台帳を2箇所に重複記載", inbox_text)
+        self.assertNotIn("my-hub", inbox_text)
+
+        # Dashboard shows profile badges for both docs and code projects
+        out_html = self.tmp_root / "mixed-dashboard.html"
+        _, _ = sync_rules.generate_html_dashboard(
+            source_root=self.source,
+            targets=[docs_proj, code_proj],
+            output_path=out_html,
+            dry_run=False,
+            open_browser=False,
+        )
+        html_text = out_html.read_text(encoding="utf-8")
+        self.assertIn("profile: docs", html_text)
+        self.assertIn("profile: code", html_text)
+
+    def test_ai_mode_autodetects_docs_profile_read_only(self) -> None:
+        md_repo = self.tmp_root / "existing-hub"
+        (md_repo / "projects").mkdir(parents=True)
+        (md_repo / "README.md").write_text("# Hub\n", encoding="utf-8")
+        (md_repo / "projects" / "overview.md").write_text("# Overview\n", encoding="utf-8")
+
+        before_snapshot = sorted(str(p.relative_to(md_repo)) for p in md_repo.rglob("*"))
+
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            code = sync_rules.main(
+                [
+                    "--source",
+                    str(self.source),
+                    "--config",
+                    str(self.config_path),
+                    "ai-mode",
+                    str(md_repo),
+                ]
+            )
+        self.assertEqual(code, 0)
+        report = json.loads(buf.getvalue())
+        self.assertEqual(report["mode"], "adopt")
+        self.assertEqual(report["project_summary"]["detected_profile"], "docs")
+        self.assertEqual(report["adopt"]["selected_profile"], "docs")
+        self.assertIn("CORE_DOCS_RULES.md", report["adopt"]["planned_files"])
+        self.assertTrue(
+            any("--profile docs" in cmd for cmd in report["adopt"]["recommended_commands"])
+        )
+
+        # Strictly read-only
+        after_snapshot = sorted(str(p.relative_to(md_repo)) for p in md_repo.rglob("*"))
+        self.assertEqual(before_snapshot, after_snapshot)
 
 
 if __name__ == "__main__":
