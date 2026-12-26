@@ -22,7 +22,7 @@ Google Antigravity 等の AI コーディングエージェント向けに、個
 | `templates/SPEC_TEMPLATE.md` | 実装前に壁打ちして埋める仕様・設計合意シートの雛形 | **推奨**（`SPEC.md` にリネーム） |
 | `templates/LESSONS_TEMPLATE.md` | 過去の失敗・盲点を1行で記録し、実装前点検に還流する教訓シートの雛形 | **推奨**（`LESSONS.md` にリネーム） |
 | `tools/sync_rules.py` | 導入（新規/既存）・取得（`pull`）・昇格提案（`propose` / `collect`）・状態確認・一括管理を行う CLI 入口（Python 3.12+ 標準ライブラリのみ） | 本リポジトリ側で実行（`pip install -e .` で `ai-rules` 化可） |
-| `tools/sync_rules_lib/` | `sync_rules.py` の責務別内部モジュール（`models` / `logic` / `fs` / `source` / `init_cmd` / `upgrade_cmd` / `promote_cmd` / `ai_mode` / `cli_parser` / `cli`） | 本リポジトリ側で管理 |
+| `tools/sync_rules_lib/` | `sync_rules.py` の責務別内部モジュール（`models` / `logic` / `fs` / `source` / `init_cmd` / `upgrade_cmd` / `promote_cmd` / `ai_mode` / `html_report` / `html_template` / `cli_parser` / `cli`） | 本リポジトリ側で管理 |
 | `skills/ai-rules-interactive/` | 既存プロジェクトへの初回導入・新ルール反映を**読み取り専用・対話形式**で進める Antigravity スキル | 本リポジトリ側で管理（`ai-rules setup --install-skill` で配置可） |
 | `pyproject.toml` | 外部依存ゼロのパッケージ定義（`pip install -e .` でどこからでも `ai-rules` コマンドを利用可能） | 本リポジトリ側で管理 |
 | `PROMOTION_INBOX.md` | 子プロジェクトから上がってきた `[汎用]` 教訓の匿名・重複排除済み昇格審査キュー | 本リポジトリ側で管理 |
@@ -119,16 +119,16 @@ Google Antigravity 等の AI コーディングエージェント向けに、個
 CORE_RULES.md の Testing & Regression Protection と SPEC.md の Pre-Implementation Regression Check（Phase 1）に従い、まずはコードを書かずに点検結果だけ報告してください。
 ```
 
-## 振り返り・代謝プロンプト（構造整理 ＆ `ai-rules` 還流）
+## 振り返り・代謝プロンプト（子プロジェクト用：構造整理 ＆ 教訓棚卸し）
 
-機能追加の節目や `LESSONS.md` が 15〜20 行を超えたとき（**機能追加とは別ターン**）に以下を投げると、コード構造の歪み・教訓の棚卸し・`ai-rules` 本体への昇格候補を一括診断できます。
+機能追加の節目や `LESSONS.md` が 15〜20 行を超えたとき（**機能追加とは別ターン**）に子プロジェクトで以下を投げると、コード構造の歪み・案件固有ルール・教訓の棚卸しと、`ai-rules` へ送る `[汎用]` 候補の抽出を一括診断できます（※共通規約 `CORE_RULES.md` / `DOMAIN_*.md` 自体の改変や剪定は、下の「親リポジトリでの自己改善・昇格審査プロンプト」で行います）。
 
 ```text
-CORE_RULES.md の自己改善プロセスに従い、プロジェクト全体の代謝診断と棚卸しを行ってください。
+CORE_RULES.md §8-1（プロジェクトの自己改善）に従い、このプロジェクトの代謝診断と棚卸しを行ってください。
 1) 構造の代謝候補（肥大ファイル・3回以上の重複・未使用コード・ドキュメント乖離）
-2) テストやツールで機械化できて LESSONS.md から削除できる項目
-3) [汎用] 付きなど親リポジトリ（ai-rules）へ昇格すべき候補
-4) 形骸化・過剰で削れる既存ルール
+2) テスト・型・Linter で機械化して LESSONS.md から削除できる項目
+3) 案件固有ルール（AGENTS.md / SPEC.md）へ昇格すべき反復項目と、不要になって削れる固有例外・古い教訓
+4) 親リポジトリ（ai-rules）へ ai-rules propose で匿名送信すべき [汎用] 候補（※CORE_RULES.md / DOMAIN_*.md は直接編集しない）
 に分けて、まだファイルは編集せず優先度付きで提案だけ報告してください。
 ```
 
@@ -191,6 +191,11 @@ ai-rules list
 # 全プロジェクトの適用バージョン・差分・ローカル改変有無・テンプレート更新通知を一括確認
 ai-rules status --all
 
+# 適用済みプロジェクトをスタンドアロン HTML ダッシュボードで確認（ブラウザ起動付き）
+ai-rules dashboard --open
+# または status から同時出力（出力先は .gitignore 済みの tools/status.local.html）
+ai-rules status --all --html --open
+
 # 全登録済み子プロジェクトの LESSONS.md から [汎用] 教訓を一括収集して PROMOTION_INBOX.md へ集約
 ai-rules collect --all --dry-run
 ai-rules collect --all
@@ -210,16 +215,16 @@ ai-rules register "C:\project\moved-tool"
 ai-rules unregister "C:\project\old-tool"
 ```
 
-### 親リポジトリでの昇格審査プロンプト（`PROMOTION_INBOX.md` → 全体規約）
-子から提案が集まったら、親リポジトリで AI に以下を投げて審査・統合し、承認後に `VERSION` / `CHANGELOG.md` を更新して `ai-rules upgrade --all`（または子側 `ai-rules pull`）で全案件へ還流します。
+### 親リポジトリでの自己改善・昇格審査プロンプト（`ai-rules` 本体用）
+子から `PROMOTION_INBOX.md` へ提案が集まったときや、共通規約そのものを見直したいときに親リポジトリで AI に以下を投げます。承認後に `VERSION` / `CHANGELOG.md` を更新して `ai-rules upgrade --all`（または子側 `ai-rules pull`）で全案件へ還流します。
 
 ```text
-PROMOTION_INBOX.md の「未審査（Pending）」項目を審査してください。
-まだ規約ファイルは編集せず、各項目について以下を報告してください。
-1) 汎用性（全案件共通 CORE_RULES.md / ドメイン別 DOMAIN_*.md / templates/ のどこが適切か、あるいは却下すべきか）
+CORE_RULES.md §8-2（親規約 ai-rules の自己改善）に従い、PROMOTION_INBOX.md の「未審査（Pending）」項目と現行共通規約を審査してください。
+まだ規約ファイルは編集せず、以下を報告してください。
+1) 各提案の汎用性（CORE_RULES.md / DOMAIN_*.md / templates/ のどこへ統合するか、あるいは却下するか）
 2) 機密情報や案件固有語彙の混入有無と、一般化した文案
-3) 既存規約との重複・統合・引き算（削れる既存ルールがないか）
-承認後に規約へ反映し、処理した項目を PROMOTION_INBOX.md の「処理済み（Resolved）」へ移動してください。
+3) 既存共通規約の引き算（形骸化・過剰・重複しており、今回あわせて削れる／統合できるルール）
+承認後に親リポジトリの規約へ反映し、処理した項目を PROMOTION_INBOX.md の「処理済み（Resolved）」へ移動してください。
 ```
 
 ### 安全仕様（2層分離とバージョン管理）

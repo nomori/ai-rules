@@ -11,13 +11,19 @@ from typing import Sequence
 from sync_rules_lib.ai_mode import build_ai_mode_report, format_ai_mode_markdown
 from sync_rules_lib.cli_parser import build_parser
 from sync_rules_lib.fs import load_registry, register_project, unregister_project
+from sync_rules_lib.html_report import (
+    generate_html_dashboard,
+    resolve_default_html_path,
+)
 from sync_rules_lib.init_cmd import run_init
 from sync_rules_lib.models import ProjectStatusReport, REPO_ROOT
 from sync_rules_lib.promote_cmd import run_collect, run_propose
 from sync_rules_lib.source import (
+    is_valid_source_root,
     resolve_registry_path,
     resolve_source_root,
     run_setup,
+    validate_source_root,
 )
 from sync_rules_lib.upgrade_cmd import inspect_project, run_upgrade
 
@@ -66,7 +72,7 @@ def _pick_setup_source(explicit_source: Path | None, source_dir: Path | None) ->
     if explicit_source is not None:
         return explicit_source
     cwd = Path.cwd()
-    if (cwd / "CORE_RULES.md").is_file() and (cwd / "domains").is_dir():
+    if is_valid_source_root(cwd):
         return cwd
     return REPO_ROOT
 
@@ -117,6 +123,17 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
 
         source_root = resolve_source_root(args.source, config_path=config_path)
+        if args.command in (
+            "ai-mode",
+            "init",
+            "status",
+            "dashboard",
+            "upgrade",
+            "pull",
+            "propose",
+            "collect",
+        ):
+            source_root = validate_source_root(source_root)
         registry_path = resolve_registry_path(args.registry, source_root)
 
         if args.command == "ai-mode":
@@ -144,7 +161,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         if args.command == "status":
             targets = resolve_targets(args.targets, args.all, registry_path)
-            if not targets:
+            if not targets and args.html is None:
                 sys.stdout.write("No target projects specified or registered.\n")
                 return 0
             has_error = False
@@ -157,6 +174,43 @@ def main(argv: Sequence[str] | None = None) -> int:
                 except (ValueError, OSError, json.JSONDecodeError) as exc:
                     has_error = True
                     sys.stdout.write(f"=== {target} ===\n  status : ERROR: {exc}\n")
+            if args.html is not None:
+                out_path = (
+                    resolve_default_html_path(source_root)
+                    if args.html == "__DEFAULT__"
+                    else Path(args.html)
+                )
+                actions, html_err = generate_html_dashboard(
+                    source_root=source_root,
+                    targets=targets,
+                    output_path=out_path,
+                    dry_run=args.dry_run,
+                    open_browser=args.open,
+                )
+                prefix = "[dry-run] " if args.dry_run else ""
+                for act in actions:
+                    sys.stdout.write(f"{prefix}{act}\n")
+                has_error = has_error or html_err
+            return 1 if has_error else 0
+
+        if args.command == "dashboard":
+            use_all = args.all or not args.targets
+            targets = resolve_targets(args.targets, use_all, registry_path)
+            out_path = (
+                args.output
+                if args.output is not None
+                else resolve_default_html_path(source_root)
+            )
+            actions, has_error = generate_html_dashboard(
+                source_root=source_root,
+                targets=targets,
+                output_path=out_path,
+                dry_run=args.dry_run,
+                open_browser=args.open,
+            )
+            prefix = "[dry-run] " if args.dry_run else ""
+            for act in actions:
+                sys.stdout.write(f"{prefix}{act}\n")
             return 1 if has_error else 0
 
         if args.command == "upgrade":

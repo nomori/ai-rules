@@ -15,7 +15,7 @@ import os
 from pathlib import Path
 
 from sync_rules_lib.fs import read_utf8, write_utf8_atomic
-from sync_rules_lib.models import REPO_ROOT
+from sync_rules_lib.models import REPO_ROOT, TEMPLATE_MAP
 
 LOGGER = logging.getLogger("ai_rules.sync")
 
@@ -114,6 +114,39 @@ def resolve_registry_path(
     return source_root / "tools" / "projects.local.json"
 
 
+def is_valid_source_root(path: Path) -> bool:
+    """Return True only if path looks like the parent ai-rules repository.
+
+    Requires CORE_RULES.md, VERSION, domains/, and all template files so a child
+    project that happens to contain CORE_RULES.md and domains/ is never mistaken
+    for the parent repository.
+    """
+    if not path.is_dir():
+        return False
+    if not (path / "CORE_RULES.md").is_file():
+        return False
+    if not (path / "VERSION").is_file():
+        return False
+    if not (path / "domains").is_dir():
+        return False
+    for tpl_name in TEMPLATE_MAP.values():
+        if not (path / "templates" / tpl_name).is_file():
+            return False
+    return True
+
+
+def validate_source_root(path: Path) -> Path:
+    """Validate that path is a complete parent ai-rules repository."""
+    resolved = path.expanduser().resolve()
+    if not is_valid_source_root(resolved):
+        raise ValueError(
+            "Invalid ai-rules parent repository "
+            f"(CORE_RULES.md, VERSION, domains/, or templates/* missing): {resolved}. "
+            "Run 'ai-rules setup <path-to-ai-rules>' from the parent repository."
+        )
+    return resolved
+
+
 def run_setup(
     source_root: Path,
     config_path: Path,
@@ -127,11 +160,7 @@ def run_setup(
     When install_skill=True, also installs the interactive Antigravity skill
     to skill_dest_dir/ai-rules-interactive/SKILL.md.
     """
-    resolved = source_root.expanduser().resolve()
-    if not (resolved / "CORE_RULES.md").is_file() or not (resolved / "domains").is_dir():
-        raise ValueError(
-            f"Not a valid ai-rules parent repository (CORE_RULES.md or domains/ missing): {resolved}"
-        )
+    resolved = validate_source_root(source_root)
 
     existing = load_user_config(config_path)
     effective_remote = (

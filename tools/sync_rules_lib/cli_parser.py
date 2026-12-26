@@ -165,6 +165,56 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Inspect all registered projects.",
     )
+    status_p.add_argument(
+        "--html",
+        nargs="?",
+        const="__DEFAULT__",
+        default=None,
+        help="Also generate a standalone HTML dashboard (optional output path; default: <source>/tools/status.local.html).",
+    )
+    status_p.add_argument(
+        "--open",
+        action="store_true",
+        help="Open the generated HTML dashboard in the default browser (used with --html).",
+    )
+    status_p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Preview HTML generation without writing files (used with --html).",
+    )
+
+    # dashboard (standalone HTML status report)
+    dash_p = subparsers.add_parser(
+        "dashboard",
+        help="Generate a standalone offline HTML dashboard of managed projects.",
+    )
+    dash_p.add_argument(
+        "targets",
+        nargs="*",
+        help="Target project directories (defaults to all registered projects).",
+    )
+    dash_p.add_argument(
+        "--all",
+        action="store_true",
+        help="Include all registered projects (default when no targets are given).",
+    )
+    dash_p.add_argument(
+        "-o",
+        "--output",
+        type=Path,
+        default=None,
+        help="Output HTML file path (default: <source>/tools/status.local.html).",
+    )
+    dash_p.add_argument(
+        "--open",
+        action="store_true",
+        help="Open the generated HTML file in the default browser.",
+    )
+    dash_p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Preview dashboard generation without writing any files.",
+    )
 
     # upgrade (parent -> children)
     upgrade_p = subparsers.add_parser(

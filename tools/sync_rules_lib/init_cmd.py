@@ -55,8 +55,19 @@ def run_init(
     version = read_source_version(source_root)
     now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
 
+    if '"' in str(target):
+        raise ValueError(
+            f"Invalid target path (contains literal quote character): {target}. "
+            "Remove escaped quotes (e.g. use '.' or an unescaped path)."
+        )
+
     if target.exists() and not target.is_dir():
         raise ValueError(f"Target path is not a directory: {target}")
+
+    if target.expanduser().resolve() == source_root.expanduser().resolve():
+        raise ValueError(
+            f"Target project cannot be the same directory as parent ai-rules repository: {target}"
+        )
 
     existing_meta = load_meta(target) if target.exists() else None
     is_initial_adoption = existing_meta is None

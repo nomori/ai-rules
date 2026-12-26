@@ -9,8 +9,10 @@ under tools/sync_rules_lib/:
 - init_cmd.py    : init workflow
 - upgrade_cmd.py : inspect_project and upgrade workflows
 - promote_cmd.py : child-to-parent propose and collect workflows (PROMOTION_INBOX.md)
-- ai_mode.py     : read-only diagnostic report for interactive AI adoption/updates
-- cli_parser.py  : argparse subcommand definitions
+- ai_mode.py       : read-only diagnostic report for interactive AI adoption/updates
+- html_report.py   : standalone offline HTML dashboard data & generation
+- html_template.py : pure HTML/CSS/JS dashboard rendering (XSS-escaped)
+- cli_parser.py    : argparse subcommand definitions
 - cli.py         : command dispatch, status formatting, and main()
 """
 
@@ -50,6 +52,15 @@ from sync_rules_lib.fs import (  # noqa: E402
     scan_name_collisions,
     unregister_project,
     write_utf8_atomic,
+)
+from sync_rules_lib.html_report import (  # noqa: E402
+    DEFAULT_HTML_FILENAME,
+    HtmlDiffItem,
+    HtmlProjectEntry,
+    collect_html_entries,
+    generate_html_dashboard,
+    render_dashboard_html,
+    resolve_default_html_path,
 )
 from sync_rules_lib.init_cmd import run_init  # noqa: E402
 from sync_rules_lib.logic import (  # noqa: E402
@@ -93,22 +104,27 @@ from sync_rules_lib.source import (  # noqa: E402
     ENV_SOURCE_VAR,
     INTERACTIVE_SKILL_NAME,
     UserConfig,
+    is_valid_source_root,
     load_user_config,
     resolve_registry_path,
     resolve_source_root,
     run_setup,
     save_user_config,
+    validate_source_root,
 )
 from sync_rules_lib.upgrade_cmd import inspect_project, run_upgrade  # noqa: E402
 
 __all__ = [
     "CollisionHit",
     "DEFAULT_HOME_CONFIG_PATH",
+    "DEFAULT_HTML_FILENAME",
     "DEFAULT_REGISTRY_PATH",
     "DEFAULT_SKILL_DEST_DIR",
     "DOMAIN_MAP",
     "ENV_SOURCE_VAR",
     "FileSyncState",
+    "HtmlDiffItem",
+    "HtmlProjectEntry",
     "IGNORED_SCAN_DIRS",
     "INBOX_FILENAME",
     "INTERACTIVE_SKILL_NAME",
@@ -126,6 +142,7 @@ __all__ = [
     "build_unified_diff",
     "classify_sync_file",
     "cli_entry",
+    "collect_html_entries",
     "compute_proposal_id",
     "compute_template_hashes",
     "detect_project_facts",
@@ -134,10 +151,12 @@ __all__ = [
     "format_ai_mode_markdown",
     "format_inbox_entry",
     "format_status_report",
+    "generate_html_dashboard",
     "get_upstream_rule_path",
     "get_upstream_template_path",
     "insert_pending_entries",
     "inspect_project",
+    "is_valid_source_root",
     "load_meta",
     "load_registry",
     "load_user_config",
@@ -148,8 +167,10 @@ __all__ = [
     "read_utf8",
     "register_project",
     "render_agents_template",
+    "render_dashboard_html",
     "render_initial_inbox",
     "render_spec_template",
+    "resolve_default_html_path",
     "resolve_domain_filenames",
     "resolve_registry_path",
     "resolve_source_root",
@@ -165,6 +186,7 @@ __all__ = [
     "scan_name_collisions",
     "sha256_text",
     "unregister_project",
+    "validate_source_root",
     "write_utf8_atomic",
 ]
 

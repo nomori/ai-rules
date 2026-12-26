@@ -1236,6 +1236,180 @@ class TestAiModeAndSkillInstall(unittest.TestCase):
         self.assertIn("name: ai-rules-interactive", content)
         self.assertIn("Read-Only", content)
 
+    def test_setup_and_ai_mode_reject_child_repo_with_core_and_domains_only(self) -> None:
+        # Reproduce real-world child project containing CORE_RULES.md + domains/ without VERSION/templates
+        fake_parent = self.tmp_root / "network-detect"
+        (fake_parent / "domains").mkdir(parents=True)
+        (fake_parent / "CORE_RULES.md").write_text("# Old rules\n", encoding="utf-8")
+        (fake_parent / "domains" / "DOMAIN_CHROME_EXT.md").write_text("# Old domain\n", encoding="utf-8")
+
+        # setup MUST reject fake_parent
+        setup_code = sync_rules.main(
+            ["--config", str(self.config_path), "setup", str(fake_parent)]
+        )
+        self.assertEqual(setup_code, 1)
+        self.assertFalse(self.config_path.exists())
+
+        # Even if an old config.json already pointed to fake_parent, ai-mode MUST fail fast
+        sync_rules.save_user_config(
+            self.config_path,
+            sync_rules.UserConfig(default_source=str(fake_parent)),
+            dry_run=False,
+        )
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop(sync_rules.ENV_SOURCE_VAR, None)
+            ai_code = sync_rules.main(
+                ["--config", str(self.config_path), "pull", str(fake_parent), "--ai-mode"]
+            )
+        self.assertEqual(ai_code, 1)
+
+    def test_init_rejects_escaped_quote_in_target_and_ai_mode_uses_clean_target(self) -> None:
+        child = self.tmp_root / "clean-child"
+        child.mkdir()
+
+        # Stray literal quote from copying JSON-escaped command must raise ValueError
+        with self.assertRaises(ValueError):
+            sync_rules.run_init(
+                source_root=self.source,
+                target=Path('"C:\\project\\demo"'),
+                domains=["chrome"],
+                existing_project=True,
+                issue_mode="none",
+                registry_path=self.registry,
+                register=False,
+                dry_run=True,
+            )
+
+        # ai-mode recommended_commands must not wrap space-free path in escaped quotes
+        report = sync_rules.build_ai_mode_report(self.source, child, requested_domains=["chrome"])
+        self.assertEqual(report["source_root"], str(self.source.resolve()))
+        cmds = report["adopt"]["recommended_commands"]
+        self.assertTrue(all('\\"' not in c and '\\\\' not in c for c in cmds))
+        self.assertIn(child.resolve().as_posix(), cmds[0])
+
+
+class TestHtmlDashboard(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp_root = Path(self._tmp.name)
+        self.source = _make_source_repo(self.tmp_root, version="1.3.0")
+        self.registry = self.tmp_root / "projects.local.json"
+        self.config_path = self.tmp_root / "home-config" / "config.json"
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_dashboard_generates_rich_html_with_diffs_xss_escape_and_dry_run(self) -> None:
+        proj_ok = self.tmp_root / "proj-ok"
+        proj_conflict = self.tmp_root / "proj-conflict"
+        proj_missing = self.tmp_root / "proj-gone"
+
+        sync_rules.run_init(
+            source_root=self.source,
+            target=proj_ok,
+            domains=["python"],
+            existing_project=False,
+            issue_mode="none",
+            registry_path=self.registry,
+            register=True,
+            dry_run=False,
+        )
+        # Add 1 unpromoted [汎用] lesson to proj_ok
+        (proj_ok / "LESSONS.md").write_text(
+            "# LESSONS.md\n- [汎用][テスト] 境界チェック -> 漏れ -> 固定\n",
+            encoding="utf-8",
+        )
+
+        (proj_conflict / "docs").mkdir(parents=True)
+        (proj_conflict / "docs" / "SPEC.md").write_text("# Subdir spec\n", encoding="utf-8")
+        sync_rules.run_init(
+            source_root=self.source,
+            target=proj_conflict,
+            domains=["chrome"],
+            existing_project=True,
+            issue_mode="none",
+            registry_path=self.registry,
+            register=True,
+            dry_run=False,
+            allow_existing_collisions=True,
+        )
+        sync_rules.register_project(self.registry, proj_missing, dry_run=False)
+
+        # Inject local edit containing XSS payload + upstream release v1.4.0 & template update
+        (proj_conflict / "CORE_RULES.md").write_text(
+            (proj_conflict / "CORE_RULES.md").read_text(encoding="utf-8")
+            + "\n<script>alert('xss')</script>\n",
+            encoding="utf-8",
+        )
+        (self.source / "VERSION").write_text("1.4.0\n", encoding="utf-8")
+        (self.source / "CORE_RULES.md").write_text(
+            (self.source / "CORE_RULES.md").read_text(encoding="utf-8") + "\n<!-- v1.4.0 -->\n",
+            encoding="utf-8",
+        )
+        (self.source / "templates" / "SPEC_TEMPLATE.md").write_text(
+            (self.source / "templates" / "SPEC_TEMPLATE.md").read_text(encoding="utf-8")
+            + "\n## Added\n",
+            encoding="utf-8",
+        )
+
+        out_html = self.tmp_root / "dashboard.local.html"
+
+        # --dry-run writes nothing and never opens browser
+        with mock.patch("sync_rules_lib.html_report.webbrowser.open") as mock_open:
+            dry_code = sync_rules.main(
+                [
+                    "--source",
+                    str(self.source),
+                    "--registry",
+                    str(self.registry),
+                    "--config",
+                    str(self.config_path),
+                    "dashboard",
+                    "--output",
+                    str(out_html),
+                    "--open",
+                    "--dry-run",
+                ]
+            )
+        self.assertEqual(dry_code, 1)  # proj_conflict / proj_missing are ERROR
+        self.assertFalse(out_html.exists())
+        mock_open.assert_not_called()
+
+        # Real execution via `status --all --html <out> --open` writes HTML and calls webbrowser.open
+        with mock.patch("sync_rules_lib.html_report.webbrowser.open") as mock_open:
+            real_code = sync_rules.main(
+                [
+                    "--source",
+                    str(self.source),
+                    "--registry",
+                    str(self.registry),
+                    "--config",
+                    str(self.config_path),
+                    "status",
+                    "--all",
+                    "--html",
+                    str(out_html),
+                    "--open",
+                ]
+            )
+        self.assertEqual(real_code, 1)
+        self.assertTrue(out_html.is_file())
+        mock_open.assert_called_once_with(out_html.resolve().as_uri())
+
+        html_text = out_html.read_text(encoding="utf-8")
+        self.assertIn("ai-rules 適用プロジェクト ダッシュボード", html_text)
+        self.assertIn("proj-ok", html_text)
+        self.assertIn("proj-conflict", html_text)
+        self.assertIn("proj-gone", html_text)
+        self.assertIn("未昇格 [汎用]: 1件", html_text)
+        self.assertIn("TEMPLATE_NOTICE", html_text)
+        self.assertIn("SUBDIR_SAME_NAME", html_text)
+        self.assertIn("差分プレビュー（unified diff）", html_text)
+        self.assertIn("<!-- v1.4.0 -->".replace("<", "&lt;").replace(">", "&gt;"), html_text)
+        # Strict XSS escape check
+        self.assertNotIn("<script>alert('xss')</script>", html_text)
+        self.assertIn("&lt;script&gt;alert(&#x27;xss&#x27;)&lt;/script&gt;", html_text)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,5 +1,19 @@
 # CHANGELOG.md
 
+## 1.3.1 (2026-12-26)
+- 変更: `CORE_RULES.md` §8（および §9 チェックリスト）を「§8-1 プロジェクトの自己改善（子リポジトリ完結）」と「§8-2 親規約 `ai-rules` の自己改善・還流（親リポジトリへ分離）」へ明示分割し、子側での共通規約直接編集禁止との整合を統一
+- 変更: `templates/AGENTS_TEMPLATE.md`・`templates/LESSONS_TEMPLATE.md`・`README.md` の振り返り／審査プロンプトを子プロジェクト用と親リポジトリ用の2ループへ明確に役割分離
+
+## 1.3.0 (2026-12-26)
+- 追加: 適用済みプロジェクトのバージョン・ドメイン・各規約の同期状態・ローカル改変/コンフリクト時の unified diff プレビュー・テンプレート更新通知・サブディレクトリ衝突・未昇格 `[汎用]` 教訓数・フィルタ/検索・推奨コマンドコピーを1枚で確認できるスタンドアロン HTML ダッシュボード機能（`ai-rules dashboard` / `ai-rules status --all --html`、`--open`・`--dry-run` 対応、デフォルト出力 `tools/status.local.html`）を追加（`html_report.py` / `html_template.py`）
+- 追加: `tests/test_sync_rules.py` に HTML ダッシュボード生成・diff 表示・XSS エスケープ・`--dry-run` / `--open`・エラー分離の回帰テストを追加
+- 変更: `README.md` に `ai-rules dashboard --open` / `status --all --html` の利用手順を追記
+
+## 1.2.1 (2026-12-26)
+- 修正: 親リポジトリ検証（`is_valid_source_root` / `validate_source_root`）を厳格化し、`CORE_RULES.md` と `domains/` のみを持つ子プロジェクトを `setup` が親として誤登録する不具合および未設定時のサイレント `0.0.0` 応答を修正
+- 修正: `ai-mode` の `recommended_commands` でカレントディレクトリは `.`、他パスもスラッシュ区切り（スペース時のみクォート）に統一して JSON コピペ時の `\"` / `\\` 崩れを防止し、`init` で引用符混入パスや親自身への適用を即時拒否するように強化
+- 追加: 上記バグの回帰テスト2件を `tests/test_sync_rules.py` に追加
+
 ## 1.2.0 (2026-12-25)
 - 追加: 既存プロジェクトへの初回段階導入（`adopt`）と導入済み案件への新ルール・コンフリクト・テンプレート更新反映（`update`）を自動判定し、読み取り専用で構造化診断（JSON / Markdown）を返す `ai-mode` コマンドおよび `init --ai-mode` / `pull --ai-mode` オプションを追加（`tools/sync_rules_lib/ai_mode.py`）
 - 追加: 読み取り専用で対話インタビュー→ドラフト・手動コマンド提示まで行う Antigravity スキル `skills/ai-rules-interactive/SKILL.md` と、グローバル配置を行う `ai-rules setup --install-skill` オプションを追加

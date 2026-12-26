@@ -188,6 +188,18 @@ def detect_project_facts(target: Path) -> dict[str, object]:
     }
 
 
+def _format_cli_target(target: Path) -> str:
+    """Format a target path cleanly for copy-paste without noisy JSON escapes."""
+    resolved = target.resolve()
+    try:
+        if resolved == Path.cwd().resolve():
+            return "."
+    except OSError:
+        pass
+    posix = resolved.as_posix()
+    return f'"{posix}"' if " " in posix else posix
+
+
 def _build_adopt_section(
     target: Path,
     domains: Sequence[str],
@@ -196,8 +208,9 @@ def _build_adopt_section(
     planned_names = ["CORE_RULES.md", *domain_files, "AGENTS.md", "SPEC.md", "LESSONS.md"]
     collisions = scan_name_collisions(target, planned_names)
 
+    target_arg = _format_cli_target(target)
     domain_flags = " ".join(f"--domain {d}" for d in domains)
-    base_cmd = f'ai-rules init "{target}"'
+    base_cmd = f"ai-rules init {target_arg}"
     if domain_flags:
         base_cmd = f"{base_cmd} {domain_flags}"
     base_cmd = f"{base_cmd} --existing"
@@ -248,12 +261,14 @@ def _build_update_section(source_root: Path, target: Path) -> dict[str, object]:
                     entry["diff"] = ""
         synced_entries.append(entry)
 
-    commands = [f'ai-rules pull "{target}" --dry-run --diff']
+    target_arg = _format_cli_target(target)
+    target_suffix = "" if target_arg == "." else f" {target_arg}"
+    commands = [f"ai-rules pull{target_suffix} --dry-run --diff"]
     if has_conflict:
-        commands.append(f'ai-rules pull "{target}" --write-incoming --diff')
-        commands.append(f'ai-rules pull "{target}" --force  # 共通規約を最新へ統一（.bak保存）')
+        commands.append(f"ai-rules pull{target_suffix} --write-incoming --diff")
+        commands.append(f"ai-rules pull{target_suffix} --force  # 共通規約を最新へ統一（.bak保存）")
     else:
-        commands.append(f'ai-rules pull "{target}"')
+        commands.append(f"ai-rules pull{target_suffix}")
 
     return {
         "error": report.error,
@@ -291,6 +306,7 @@ def build_ai_mode_report(
         "schema_version": 1,
         "read_only": True,
         "mode": mode,
+        "source_root": str(source_root.expanduser().resolve()),
         "target": str(resolved_target),
         "latest_rules_version": read_source_version(source_root),
         "project_summary": facts,
